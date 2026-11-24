@@ -1,0 +1,49 @@
+import { api } from './client'
+import type {
+  Config,
+  FolderListing,
+  FolderNotes,
+  Job,
+  Logs,
+  NasUser,
+  PortCheck,
+  Service,
+  Session,
+  Started,
+  Stats,
+  Updates,
+  UpgradeTarget,
+} from './types'
+
+/** One function per endpoint of docs/api.md. */
+export const endpoints = {
+  session: (signal?: AbortSignal) => api.get<Session>('/session', { signal }),
+  /** The session, leaving page-wide errors to the caller (while the package replaces itself). */
+  sessionQuiet: () => api.get<Session>('/session', { quiet: true }),
+  service: (signal?: AbortSignal) => api.get<Service>('/service', { signal }),
+  stats: (signal?: AbortSignal) => api.get<Stats>('/service/stats', { signal }),
+  logs: (tail: number, errorsOnly: boolean, signal?: AbortSignal) =>
+    api.get<Logs>('/service/logs', {
+      query: { tail, level: errorsOnly ? 'error' : undefined },
+      signal,
+    }),
+  install: (config: Config) => api.post<Started>('/service', { config }),
+  apply: (config: Config) => api.put<Started>('/service/config', { config }),
+  start: () => api.post<Started>('/service/start'),
+  stop: () => api.post<Started>('/service/stop'),
+  restart: () => api.post<Started>('/service/restart'),
+  remove: () => api.del<Started>('/service'),
+  updates: (signal?: AbortSignal) => api.get<Updates>('/updates', { signal }),
+  checkUpdates: () => api.post<Updates>('/updates/check'),
+  upgrade: (target: UpgradeTarget) => api.post<Started>('/upgrades', { target }),
+  job: (id: string, offset: number, signal?: AbortSignal) =>
+    api.get<Job>(`/jobs/${encodeURIComponent(id)}`, { query: { offset }, signal }),
+  folders: (path: string | null, signal?: AbortSignal) =>
+    api.get<FolderListing>('/fs', { query: { path: path ?? undefined }, signal }),
+  makeFolder: (path: string) => api.post<{ path: string }>('/fs/mkdir', { path }),
+  checkFolders: (config: Config, signal?: AbortSignal) =>
+    api.post<FolderNotes>('/check/folders', { config }, { signal }),
+  checkPort: (port: number, signal?: AbortSignal) =>
+    api.post<PortCheck>('/check/port', { port }, { signal }),
+  users: (signal?: AbortSignal) => api.get<{ users: NasUser[] }>('/nas/users', { signal }),
+}

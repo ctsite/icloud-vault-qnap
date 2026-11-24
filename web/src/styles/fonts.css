@@ -1,0 +1,30 @@
+/*
+ * Self-hosted fonts (SIL Open Font License 1.1, see licenses/fonts.txt in the
+ * build). Nothing is fetched from a third party.
+ *
+ * - Instrument Sans: Latin letters and digits, one variable file per subset.
+ * - Chinese uses the system's fonts (PingFang TC, Microsoft JhengHei, Noto
+ *   Sans TC); <html lang> is set before the first paint so they pick
+ *   Traditional glyphs.
+ * - IBM Plex Mono: machine strings only (paths, logs, codes), Latin, 400 and
+ *   500, WOFF2 only (every browser QTS supports reads it).
+ */
+@import '@fontsource-variable/instrument-sans/wght.css';
+
+@font-face {
+  font-family: 'IBM Plex Mono';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400;
+  src: url('../../node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-400-normal.woff2')
+    format('woff2');
+}
+
+@font-face {
+  font-family: 'IBM Plex Mono';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 500;
+  src: url('../../node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-500-normal.woff2')
+    format('woff2');
+}

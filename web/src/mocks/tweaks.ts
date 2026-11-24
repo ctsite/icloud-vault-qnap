@@ -1,0 +1,261 @@
+/**
+ * Tweaks change a fresh scenario for a screenshot or a test:
+ * `?mock=running&tweak=job-rolled-back` in the browser,
+ * `open(page, '', 'running', 'job-rolled-back')` in Playwright. A job tweak
+ * holds a job at one moment (`frozenAt`), so the screen always looks the same.
+ */
+import { copy, defaultConfig, iso, releases, upToDate, type MockDb } from './db'
+import { startJob, totalMs } from './sim'
+
+/** 10:23:12 in Taipei, where the end-to-end tests run: the times of held jobs read as in the designs. */
+const heldStart = Date.parse('2026-11-24T02:23:12Z')
+
+function holdUpgrade(db: MockDb, at: number | 'end', origin: 'page' | 'service' = 'page') {
+  const job = startJob(db, {
+    kind: 'upgrade',
+    origin,
+    from: '1.3.2',
+    to: '1.4.0',
+    plan: origin === 'page' ? { id: 'p0001', step: 2, of: 2, next: null } : null,
+    startedAt: heldStart,
+  })
+  job.frozenAt = at === 'end' ? totalMs(job) : at
+  return job
+}
+
+function holdPackage(db: MockDb, at: number | 'end') {
+  const job = startJob(db, {
+    kind: 'package_upgrade',
+    from: '1.1.0',
+    to: '1.2.0',
+    plan: { id: 'p0001', step: 1, of: 2, next: { kind: 'upgrade', to: '1.4.0' } },
+    startedAt: heldStart,
+  })
+  job.frozenAt = at === 'end' ? totalMs(job) : at
+  return job
+}
+
+export const tweaks: Record<string, (db: MockDb) => void> = {
+  // Updates
+  'up-to-date': (db) => {
+    db.updates = upToDate(
+      { package: db.manager.version, service: db.container?.version ?? '1.3.2' },
+      Date.now() - 120_000,
+    )
+  },
+  'service-update': (db) => {
+    db.updates.package.available = null
+    db.updates.service.available = { ...copy(releases.service), requiresPackage: null }
+    db.manager.supportedImages = '>=1.0.0, <1.5.0'
+  },
+  'package-update': (db) => {
+    db.updates.package.available = copy(releases.package)
+    db.updates.service.available = null
+  },
+  'both-updates': (db) => {
+    db.updates.package.available = copy(releases.package)
+    db.updates.service.available = { ...copy(releases.service), requiresPackage: null }
+    db.manager.supportedImages = '>=1.0.0, <1.5.0'
+  },
+  'check-failed': (db) => {
+    db.failures.check = true
+    db.updates.error = { key: 'GitHub could not be reached' }
+    db.updates.checkedAt = iso(Date.now() - 26 * 3_600_000)
+  },
+  'never-checked': (db) => {
+    db.updates = upToDate(
+      { package: db.manager.version, service: db.container?.version ?? '1.3.2' },
+      0,
+    )
+    db.updates.checkedAt = null
+  },
+  // The website
+  'setup-done': (db) => {
+    db.setupCode = null
+  },
+  // The container
+  stopped: (db) => {
+    if (!db.container) return
+    db.container.status = 'stopped'
+    db.container.exitCode = 0
+    db.container.finishedAt = iso(Date.now() - 600_000)
+  },
+  exited: (db) => {
+    if (!db.container) return
+    db.container.status = 'exited'
+    db.container.exitCode = 137
+    db.container.finishedAt = iso(Date.now() - 300_000)
+    db.logs.push({
+      time: iso(Date.now() - 300_000),
+      level: 'error',
+      text: 'Killed: out of memory (RSS 1.9 GB, limit 2 GB)',
+    })
+  },
+  starting: (db) => {
+    if (db.container) db.container.status = 'starting'
+  },
+  unhealthy: (db) => {
+    if (!db.container) return
+    db.container.status = 'unhealthy'
+    db.logs.push({
+      time: iso(Date.now() - 60_000),
+      level: 'error',
+      text: 'Health check: GET /api/v1/health timed out after 10 s',
+    })
+  },
+  restarting: (db) => {
+    if (!db.container) return
+    db.container.status = 'restarting'
+    db.container.restartCount = 7
+    db.container.exitCode = 1
+  },
+  'long-paths': (db) => {
+    if (!db.config) return
+    db.config.folders.photos.push({
+      host: '/share/Archive/iCloud/Family members with a very long folder name',
+      container: '/photos2',
+    })
+  },
+  // Held jobs (screenshots)
+  'job-upgrading': (db) => {
+    holdUpgrade(db, (38 + 2 + 18) * 1000)
+  },
+  'job-upgrade-downloading': (db) => {
+    holdUpgrade(db, 14_000)
+  },
+  'job-upgrade-done': (db) => {
+    const job = holdUpgrade(db, 'end')
+    job.applied = true
+    job.result = {
+      version: '1.4.0',
+      restartedAt: iso(heldStart + totalMs(job)),
+      downtimeSeconds: 44,
+    }
+    if (db.container) db.container.version = '1.4.0'
+    db.updates = upToDate({ package: '1.2.0', service: '1.4.0' }, Date.now() - 120_000)
+    db.manager.version = '1.2.0'
+  },
+  'job-rolled-back': (db) => {
+    db.failures.upgrade = 'out_of_memory'
+    db.manager.version = '1.2.0'
+    db.updates.package = { current: '1.2.0', available: null }
+    holdUpgrade(db, 'end').applied = true
+  },
+  'job-health-timeout': (db) => {
+    db.failures.upgrade = 'health_timeout'
+    holdUpgrade(db, 'end').applied = true
+  },
+  'job-upgrade-failed': (db) => {
+    db.failures.upgrade = 'download_failed'
+    holdUpgrade(db, 'end').applied = true
+  },
+  'job-service-waiting': (db) => {
+    holdUpgrade(db, 41_000, 'service')
+  },
+  'job-package-upgrading': (db) => {
+    holdPackage(db, 4_000 + 11_000)
+  },
+  'job-package-checksum': (db) => {
+    db.failures.package = 'checksum_mismatch'
+    holdPackage(db, 'end').applied = true
+  },
+  'job-package-refused': (db) => {
+    db.failures.package = 'signature_refused'
+    holdPackage(db, 'end').applied = true
+  },
+  'job-installing': (db) => {
+    const job = startJob(db, {
+      kind: 'install',
+      config: db.previous ?? copy(defaultConfig),
+      startedAt: heldStart,
+    })
+    job.frozenAt = 1000 + 21_000
+  },
+  'job-install-failed': (db) => {
+    db.failures.install = 'port_in_use'
+    const job = startJob(db, {
+      kind: 'install',
+      config: db.previous ?? copy(defaultConfig),
+      startedAt: heldStart,
+    })
+    job.frozenAt = totalMs(job)
+    job.applied = true
+  },
+  'job-applying': (db) => {
+    if (!db.config) return
+    const job = startJob(db, {
+      kind: 'apply',
+      config: { ...copy(db.config), port: 8090 },
+      startedAt: heldStart,
+    })
+    job.frozenAt = 4_000 + 6_000
+  },
+  'job-apply-rolled-back': (db) => {
+    if (!db.config) return
+    db.failures.apply = 'health_timeout'
+    const job = startJob(db, {
+      kind: 'apply',
+      config: { ...copy(db.config), port: 8090 },
+      startedAt: heldStart,
+    })
+    job.frozenAt = totalMs(job)
+    job.applied = true
+  },
+  // Failures for flows
+  'fail-download': (db) => {
+    db.failures.upgrade = 'download_failed'
+    db.failures.install = 'download_failed'
+  },
+  'fail-health': (db) => {
+    db.failures.upgrade = 'health_timeout'
+    db.failures.install = 'health_timeout'
+  },
+  'fail-memory': (db) => {
+    db.failures.upgrade = 'out_of_memory'
+  },
+  'fail-install-port': (db) => {
+    db.failures.install = 'port_in_use'
+  },
+  'fail-checksum': (db) => {
+    db.failures.package = 'checksum_mismatch'
+  },
+  'fail-signature': (db) => {
+    db.failures.package = 'signature_refused'
+  },
+  'fail-apply': (db) => {
+    db.failures.apply = 'health_timeout'
+  },
+  'fail-check': (db) => {
+    db.failures.check = true
+  },
+  'port-8090-taken': (db) => {
+    db.ports[8090] = { kind: 'container', name: 'media-server' }
+  },
+  slow: (db) => {
+    db.speed = 4
+  },
+  // Access
+  expired: (db) => {
+    db.access = 'expired'
+  },
+  'not-admin': (db) => {
+    db.access = 'not_admin'
+  },
+  'docker-down': (db) => {
+    db.access = 'docker_down'
+  },
+  'qts-down': (db) => {
+    db.access = 'qts_down'
+  },
+  offline: (db) => {
+    db.access = 'offline'
+  },
+}
+
+export function applyTweaks(db: MockDb, names: readonly string[]): void {
+  for (const name of names) {
+    const tweak = tweaks[name]
+    if (!tweak) throw new Error(`unknown mock tweak ${name}`)
+    tweak(db)
+  }
+}
