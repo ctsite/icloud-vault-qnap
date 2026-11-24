@@ -31,9 +31,10 @@ export const buttonVariants = cva(
       size: {
         // Small buttons grow to the 44 px touch target on phones.
         sm: 'h-8 gap-1.5 px-3 text-[13px] max-md:h-11',
-        default: '',
+        // Phones: every button is a 44 px touch target.
+        default: 'max-md:h-11',
         lg: 'h-12 rounded-[10px] px-5 text-[16px]',
-        icon: 'w-10 px-0',
+        icon: 'w-10 px-0 max-md:size-11',
         'icon-sm': 'h-8 w-8 px-0 max-md:size-11',
         'icon-lg': 'h-12 w-12 rounded-[10px] px-0',
         /** A 44 × 44 touch target, for phone headers and icon-only actions. */

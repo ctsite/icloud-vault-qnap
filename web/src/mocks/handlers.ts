@@ -188,6 +188,7 @@ function serviceBody(db: MockDb, now: number): Service {
     job,
     defaults: copy(defaultConfig),
     previous: db.previous,
+    previousKind: db.previous ? db.previousKind : null,
     image: {
       version: db.defaultImage.version,
       reference: `ghcr.io/ctsite/icloud-vault:${db.defaultImage.version}`,
@@ -232,6 +233,7 @@ export function createHandlers(store: MockStore) {
           headers: { 'Content-Type': 'text/html' },
         })
       }
+      if (db.expiresAt !== null && now > db.expiresAt) db.access = 'expired'
       if (db.access === 'expired')
         return fail(401, 'auth_required', { key: msg('Your QTS session has ended') })
       if (db.access === 'not_admin') {

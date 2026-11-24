@@ -121,7 +121,7 @@ export function FolderField({
             </span>
           ) : null}
           <Button
-            className="h-auto flex-none rounded-l-none border-l-0 border-input bg-muted px-3 md:px-4"
+            className="h-auto min-w-12 flex-none rounded-l-none border-l-0 border-input bg-muted px-3 md:min-w-0 md:px-4"
             aria-expanded={browsing}
             aria-label={t('Choose folder: {label}', { label })}
             onClick={onBrowse}

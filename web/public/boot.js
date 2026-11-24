@@ -4,9 +4,14 @@
 // src/i18n/language.ts makes the same choice (a unit test compares them).
 ;(function () {
   var root = document.documentElement
-  var dark = window.matchMedia('(prefers-color-scheme: dark)').matches
-  root.classList.toggle('dark', dark)
-  root.style.colorScheme = dark ? 'dark' : 'light'
+  var scheme = window.matchMedia('(prefers-color-scheme: dark)')
+  function applyScheme() {
+    root.classList.toggle('dark', scheme.matches)
+    root.style.colorScheme = scheme.matches ? 'dark' : 'light'
+  }
+  applyScheme()
+  // The page follows the system's light or dark setting while it is open.
+  scheme.addEventListener('change', applyScheme)
 
   // QTS's own language (its desktop writes the nas_lang cookie), else the
   // browser's: Traditional Chinese or English.

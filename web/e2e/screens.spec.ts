@@ -1,7 +1,14 @@
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { expectNoHorizontalScroll, fontsReady, open, scan, test } from './fixtures'
+import {
+  expectNoHorizontalScroll,
+  expectTouchTargets,
+  fontsReady,
+  open,
+  scan,
+  test,
+} from './fixtures'
 import { screens } from './screens'
 
 /**
@@ -21,6 +28,7 @@ for (const screen of screens) {
     await fontsReady(page)
     await scan(page)
     await expectNoHorizontalScroll(page)
+    if (testInfo.project.use.isMobile) await expectTouchTargets(page)
     if (dir) {
       const [width, theme, language] = testInfo.project.name.split('-')
       const out = join(dir, `${language === 'en' ? 'en-' : ''}${width}-${theme}`)

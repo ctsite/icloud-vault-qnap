@@ -146,3 +146,13 @@ test('copies the setup code', async ({ page, tr, context }) => {
   await expect(page.getByText(tr('Setup code copied'))).toBeVisible()
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('7KQ2-RM9X-HN3S')
 })
+
+test('opens the page of a start that failed', async ({ page, tr }) => {
+  await open(page, '', 'ready', 'stopped', 'fail-start')
+  await page.getByRole('button', { name: tr('Start'), exact: true }).click()
+  await expect(page).toHaveURL(/#\/jobs\//, { timeout: 15_000 })
+  await expect(page.getByRole('alert')).toContainText(
+    tr('The new version stopped by itself (exit code {code}).', { code: 3 }),
+  )
+  await expect(page.getByText('ERROR /photos is not writable by uid 1001')).toBeVisible()
+})

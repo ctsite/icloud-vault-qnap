@@ -57,8 +57,8 @@ export function Field({
   hideLabel,
   ...rest
 }: FieldProps) {
-  const automatic = useId()
-  const controlId = id ?? `f${automatic}`
+  const autoId = useId()
+  const controlId = id ?? `f${autoId}`
   const value: FieldContextValue = {
     id: controlId,
     hintId: `${controlId}-hint`,

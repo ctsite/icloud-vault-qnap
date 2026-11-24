@@ -12,7 +12,7 @@ export function Header({ version, user }: { version: string | null; user: string
       <div className="mx-auto flex max-w-[1080px] flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3.5 md:px-6">
         <a
           href="#/"
-          className="inline-flex items-center gap-2.5 rounded-md text-[16px] font-semibold whitespace-nowrap text-foreground"
+          className="inline-flex items-center gap-2.5 rounded-md text-[16px] font-semibold whitespace-nowrap text-foreground max-md:min-h-11"
         >
           <ProductMark size={28} />
           <span>{productName}</span>

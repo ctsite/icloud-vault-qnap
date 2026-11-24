@@ -41,8 +41,10 @@ Tweaks (`src/mocks/tweaks.ts`) change the updates (`up-to-date`,
 `never-checked`), the container (`stopped`, `exited`, `starting`,
 `unhealthy`, `restarting`), hold a job at one moment for a screenshot
 (`job-upgrading`, `job-upgrade-done`, `job-rolled-back`, `job-package-upgrading`,
-`job-installing`, `job-applying`, …), make the next job fail (`fail-download`,
-`fail-health`, `fail-memory`, `fail-checksum`, `fail-signature`, `fail-apply`,
+`job-installing`, `job-applying`, …, and `held-<kind>-<reason>` for any job kind
+and failure reason of `docs/api.md`, such as `held-install-disk_full` or
+`held-stop-running`), make the next job fail (`fail-download`,
+`fail-health`, `fail-memory`, `fail-checksum`, `fail-signature`, `fail-apply`, `fail-start`,
 `fail-install-port`), or end the session (`expired`, `not-admin`,
 `docker-down`, `qts-down`, `offline`).
 

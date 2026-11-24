@@ -51,6 +51,8 @@ export function SegmentedControl<T extends string>({
             'text-[13.5px] font-medium whitespace-nowrap text-muted-foreground [&_svg:not([data-size])]:size-4',
             'data-[state=on]:bg-card data-[state=on]:font-semibold data-[state=on]:text-foreground data-[state=on]:shadow-e1',
             size === 'touch' && 'h-9',
+            // Phones: 44 px touch targets.
+            'max-md:h-11',
           )}
         >
           {option.label}

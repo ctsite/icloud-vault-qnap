@@ -32,3 +32,13 @@ test('serves every file from the package path, under the package policy', async 
   const html = await (await page.request.get('./')).text()
   expect(html).not.toMatch(/(src|href)="\//)
 })
+
+test('follows the light or dark setting while open', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'light' })
+  await open(page, '', 'ready')
+  await expect(page.locator('html')).not.toHaveClass(/dark/)
+  const light = await page.evaluate(() => getComputedStyle(document.body).backgroundColor)
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await expect(page.locator('html')).toHaveClass(/dark/)
+  expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).not.toBe(light)
+})

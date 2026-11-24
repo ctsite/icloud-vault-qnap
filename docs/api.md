@@ -55,13 +55,15 @@ produces for people is a **Msg**:
 - Argument values are strings or numbers. The page formats them by name:
   - a name ending in `Bytes` is a size (`206 MB`);
   - a name ending in `At` is a time (`10:25`);
-  - other numbers get the viewer's digit grouping;
+  - other numbers are shown as they are (ports, exit codes, seconds);
   - `path`, `fileName`, `image`, `name`, `sha256` and `expected`/`actual`
-    (checksums) are machine strings, shown in the monospaced face;
+    (checksums) are machine strings, shown in the monospaced face; an `image`
+    by digest is shortened for reading (`…@sha256:4f1c…e07a`), so send it
+    whole;
   - `error` carries Docker's or the system's own English text, untranslated.
-- `error.message` (and `log` lines in the downloaded job log) are the English
-  sentence with the arguments filled in, for logs and the command line; the
-  page shows `msg`.
+- `error.message` is the English sentence with the arguments filled in, for
+  logs and the command line; the page shows `msg`. A job's log file is made
+  by the page itself, in the viewer's language, from the job's `log`.
 - Every key the manager may send is listed in [Message keys](#message-keys).
   A new key is two edits: this list, and `web/src/api/messages.ts` with its
   translation (the page's tests fail when they differ).
@@ -343,7 +345,9 @@ All paths are relative to `/IcloudVault/api/v1`.
 
 Every `202` answer starts a job; while one runs, every endpoint that would
 start another answers `409 busy` with `details.jobId`. The page then follows
-that job instead.
+that job instead. The page follows a `start`, `stop`, `restart` or `remove`
+it started with `GET /jobs/{id}` too, and opens the job's page when it does
+not succeed.
 
 ### `GET /session`
 
@@ -386,6 +390,7 @@ Not installed (no container with the package's label):
   "job": null,
   "defaults": Config,
   "previous": Config | null,
+  "previousKind": "removed" | "failed" | null,
   "image": { "version": "1.3.2", "reference": "ghcr.io/ctsite/icloud-vault:1.3.2", "sizeBytes": 210000000 }
 }
 ```
@@ -399,8 +404,12 @@ Not installed (no container with the package's label):
   `…/cache`, `/share/Container/icloud-vault/photos` (or the folders of the
   largest volume when `Container` does not exist), port 8484 (or the next free
   one) and the first user that is not `admin`.
-- `previous`: the config of the container that was removed last (kept by the
-  manager), so that installing again offers the same folders.
+- `previous`: the config the manager kept from the last container that went
+  away, so that installing again offers the same folders and port, with
+  `previousKind` saying why: `removed` (`DELETE /service`, or the container
+  was removed elsewhere) or `failed` (an `install` job did not succeed). A
+  failed install removes the container it created (the image and the folders
+  it created stay), so the page is back at the wizard with these settings.
 - `image`: the version the package installs (its default) and its download
   size.
 
@@ -430,7 +439,9 @@ older lines exist.
 
 `GET /service/logs/download` answers `text/plain; charset=utf-8` with
 `Content-Disposition: attachment; filename="icloud-vault-<yyyymmdd-hhmm>.log"`:
-every line Docker keeps, as `<time> <text>`, at most 20 MB (the newest).
+every line Docker keeps, as `<time> <text>`, at most 20 MB (the newest). The
+page fetches it (so an ended session shows on the page as the usual error
+envelope) and saves it under that name. Errors are the usual JSON envelope.
 
 ### `GET /updates`
 
@@ -489,7 +500,9 @@ and `5xx` answers (the package may be replacing itself), backing off to every
 5 seconds.
 
 `GET /jobs?active=1` lists the jobs that are `running` or `waiting`; without
-`active`, the last 20.
+`active`, the last 20, each with its `plan`. The page finds the next step of
+a plan there (the job with the same `plan.id` and the next `plan.step`), even
+when that step is already over by the time the page has reloaded.
 
 ### `GET /fs`
 
@@ -637,8 +650,9 @@ by the page, so that it runs even when the browser is closed:
 
 The second job (`upgrade`, `plan.step` 2 of 2) checks the new manager's
 `supportedImages` first, then runs as above. After reloading, the page finds
-it in `GET /service` `job` and shows it as "Upgrade everything, step 2 of 2".
-A failed step 1 ends the plan; step 2 is not started.
+it in `GET /service` `job` while it runs, or in `GET /jobs` by `plan.id` once
+it is over, and shows it as "Upgrade everything, step 2 of 2". A failed step
+1 ends the plan; step 2 is not started.
 
 ## Message keys
 

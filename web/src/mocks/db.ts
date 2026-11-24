@@ -32,7 +32,13 @@ export interface Failures {
   upgrade?: Failure['reason']
   package?: Failure['reason']
   apply?: Failure['reason']
+  start?: Failure['reason']
+  stop?: Failure['reason']
+  restart?: Failure['reason']
+  remove?: Failure['reason']
   check?: boolean
+  /** A service upgrade the website cancels before it proceeds. */
+  cancel?: boolean
 }
 
 export type LogSpec = { msg: Msg } | { raw: string }
@@ -90,11 +96,15 @@ export interface MockDb {
   container: Container | null
   config: Config | null
   previous: Config | null
+  /** Why `previous` is kept: a removed container, or an install that did not finish. */
+  previousKind: 'removed' | 'failed' | null
   /** Folders that hold Vault for iCloud data (reinstall), with the version that wrote it. */
   existingData: Record<string, string>
   setupCode: string | null
   updates: Updates
   jobs: MockJob[]
+  /** The QTS session ends at this time (ms), for a session that runs out while the page is open. */
+  expiresAt: number | null
   /** Upgrade everything: the service step still to start after the package. */
   plan: { id: string; service: string } | null
   failures: Failures
@@ -269,7 +279,7 @@ export const releases = {
 export function createDb(scenario: Scenario): MockDb {
   const now = Date.now()
   const base: MockDb = {
-    version: 1,
+    version: 2,
     speed: __MOCK_SPEED__,
     access: 'ok',
     manager: { version: '1.1.0', supportedImages: '>=1.0.0, <1.4.0' },
@@ -278,10 +288,12 @@ export function createDb(scenario: Scenario): MockDb {
     container: null,
     config: null,
     previous: null,
+    previousKind: null,
     existingData: {},
     setupCode: null,
     updates: upToDate({ package: '1.1.0', service: '1.3.2' }, now - 2 * minute),
     jobs: [],
+    expiresAt: null,
     plan: null,
     failures: {},
     ports: {
@@ -311,6 +323,7 @@ export function createDb(scenario: Scenario): MockDb {
       return base
     case 'reinstall':
       base.previous = copy(defaultConfig)
+      base.previousKind = 'removed'
       base.existingData[defaultConfig.folders.data] = '1.3.2'
       return base
     case 'running': {
@@ -354,7 +367,7 @@ export function loadDb(fallback: Scenario): MockDb {
     const text = window.sessionStorage.getItem(storageKey)
     if (text) {
       const db = JSON.parse(text) as MockDb
-      if (db.version === 1) return db
+      if (db.version === 2) return db
     }
   } catch {
     // Start over below.

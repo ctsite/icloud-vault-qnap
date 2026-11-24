@@ -484,6 +484,144 @@ function simpleScript(kind: 'start' | 'stop' | 'restart' | 'remove'): Built {
   }
 }
 
+/** The failures a kind's own script acts out; any other reason goes through withOtherFailure. */
+const scripted: Record<JobKind, readonly Failure['reason'][]> = {
+  install: [
+    'download_failed',
+    'disk_full',
+    'port_in_use',
+    'health_timeout',
+    'out_of_memory',
+    'exited',
+  ],
+  upgrade: ['download_failed', 'disk_full', 'health_timeout', 'out_of_memory', 'exited'],
+  package_upgrade: ['download_failed', 'checksum_mismatch', 'signature_refused', 'install_failed'],
+  apply: ['health_timeout', 'out_of_memory', 'exited'],
+  start: [],
+  stop: [],
+  restart: [],
+  remove: [],
+}
+
+/** Which entry of `failures` a kind of job reads. */
+export const failureKey: Record<JobKind, keyof MockDb['failures']> = {
+  install: 'install',
+  upgrade: 'upgrade',
+  package_upgrade: 'package',
+  apply: 'apply',
+  start: 'start',
+  stop: 'stop',
+  restart: 'restart',
+  remove: 'remove',
+}
+
+/** The step a failure happens at: where the work is done. */
+function failingStep(kind: JobKind, reason: Failure['reason']): string {
+  if (reason === 'folder_unwritable') return kind === 'install' ? 'folders' : 'create'
+  if (reason === 'disk_full') return 'download'
+  if (reason === 'exited') return kind === 'restart' ? 'restart' : 'start'
+  switch (kind) {
+    case 'package_upgrade':
+      return reason === 'unknown' ? 'install' : 'download'
+    case 'start':
+    case 'stop':
+    case 'restart':
+    case 'remove':
+      return kind === 'remove' ? 'remove' : kind
+    default:
+      return 'create'
+  }
+}
+
+/**
+ * A failure the kind's own script does not act out (Docker's errors, a
+ * worker that died, a folder the user cannot write): the step where it
+ * happens fails, later steps never run, and a settings change rolls back.
+ */
+function withOtherFailure(
+  db: MockDb,
+  kind: JobKind,
+  built: Built,
+  origin: 'page' | 'service',
+): Built {
+  if (kind === 'upgrade' && origin === 'service' && db.failures.cancel) {
+    const index = built.script.findIndex((step) => step.key === 'prepare')
+    const script = built.script.slice(0, index + 1).map((step) => ({ ...step }))
+    const prepare = script[index]
+    if (prepare) prepare.logEnd = [say(msg('Vault for iCloud cancelled the upgrade'))]
+    for (const step of built.script.slice(index + 1)) {
+      script.push({
+        key: step.placeholder?.key ?? step.key,
+        label: step.placeholder?.label ?? step.label,
+        ms: 0,
+      })
+    }
+    return { script, outcome: 'cancelled', failure: null }
+  }
+  const reason = db.failures[failureKey[kind]]
+  if (!reason || typeof reason !== 'string' || scripted[kind].includes(reason)) return built
+  const key = failingStep(kind, reason)
+  let index = built.script.findIndex((step) => step.key === key)
+  if (index < 0) index = Math.min(1, built.script.length - 1)
+  const script = built.script.slice(0, index + 1).map((step) => ({ ...step }))
+  const step = script[index]
+  const error =
+    reason === 'docker_error'
+      ? 'Error response from daemon: container icloud-vault: driver failed to set up the network'
+      : reason === 'folder_unwritable'
+        ? 'open /share/Photos/iCloud/.icloud-vault-test: permission denied'
+        : reason === 'disk_full'
+          ? 'write /var/lib/docker: no space left on device'
+          : 'the background task stopped unexpectedly'
+  if (step) {
+    step.fails = true
+    step.ms = Math.max(step.ms, 2 * s)
+    step.detail = null
+    step.progress = null
+    step.logEnd =
+      reason === 'exited'
+        ? [
+            say(msg('The new container stopped with exit code {exitCode}'), { exitCode: 3 }),
+            say(msg('Last output of the new container:')),
+            { raw: 'ERROR /photos is not writable by uid 1001' },
+          ]
+        : [say(msg('Something went wrong on the NAS: {error}'), { error })]
+  }
+  for (const later of built.script.slice(index + 1)) {
+    if (later.key === 'rollback') continue
+    script.push({
+      key: later.placeholder?.key ?? later.key,
+      label: later.placeholder?.label ?? later.label,
+      ms: 0,
+    })
+  }
+  let outcome: MockJob['outcome'] = 'failed'
+  if (kind === 'apply' && key !== 'stop') {
+    script.splice(script.length - 1, 1, {
+      key: 'rollback',
+      label: m(msg('Switch back to the previous settings')),
+      ms: 11 * s,
+      detail: m(msg('The previous settings are back')),
+      logEnd: [say(msg('The previous settings passed the health check; switched back'))],
+    })
+    outcome = 'rolled_back'
+  }
+  return {
+    script,
+    outcome,
+    failure: failure(reason, {
+      exitCode: reason === 'exited' ? 3 : null,
+      freeBytes: reason === 'disk_full' ? 120_000_000 : null,
+      detail:
+        reason === 'docker_error'
+          ? m(msg('Docker reported an error: {error}'), { error })
+          : reason === 'folder_unwritable'
+            ? m(msg('Something went wrong on the NAS: {error}'), { error })
+            : null,
+    }),
+  }
+}
+
 export interface NewJob {
   kind: JobKind
   origin?: 'page' | 'service'
@@ -515,6 +653,7 @@ export function startJob(db: MockDb, spec: NewJob): MockJob {
     default:
       built = simpleScript(spec.kind)
   }
+  built = withOtherFailure(db, spec.kind, built, origin)
   const job: MockJob = {
     id: `j${String(db.nextId++).padStart(4, '0')}`,
     kind: spec.kind,
@@ -589,8 +728,9 @@ function stepEnd(job: MockJob, key: string): number | null {
   return null
 }
 
+/** Started (a job the website asks for later is not there yet) and not over. */
 export function isRunning(db: MockDb, job: MockJob, now: number): boolean {
-  return elapsed(db, job, now) < totalMs(job)
+  return (job.frozenAt !== null || now >= job.startedAt) && elapsed(db, job, now) < totalMs(job)
 }
 
 function entryAt(job: MockJob, at: number, spec: LogSpec): JobLogEntry {
@@ -775,7 +915,9 @@ function finish(db: MockDb, job: MockJob, at: number): void {
       return
     case 'install': {
       if (!ok || !job.config) {
+        // The manager removes what a failed install created and keeps its settings.
         db.previous = job.config
+        db.previousKind = 'failed'
         return
       }
       db.installed = true
@@ -830,6 +972,12 @@ function finish(db: MockDb, job: MockJob, at: number): void {
     }
     case 'start':
     case 'restart':
+      if (!ok && db.container) {
+        db.container.status = 'exited'
+        db.container.exitCode = job.failure?.exitCode ?? 1
+        db.container.finishedAt = iso(at)
+        return
+      }
       if (db.container) {
         db.container.status = 'running'
         db.container.startedAt = iso(at)
@@ -839,7 +987,7 @@ function finish(db: MockDb, job: MockJob, at: number): void {
       job.result = {}
       return
     case 'stop':
-      if (db.container) {
+      if (ok && db.container) {
         db.container.status = 'stopped'
         db.container.finishedAt = iso(at)
         db.container.exitCode = 0
@@ -847,7 +995,9 @@ function finish(db: MockDb, job: MockJob, at: number): void {
       job.result = {}
       return
     case 'remove':
+      if (!ok) return
       db.previous = db.config
+      db.previousKind = 'removed'
       db.installed = false
       db.container = null
       db.config = null

@@ -6,6 +6,7 @@ import { PageContext, type PageState } from './state'
 
 import { ApiError, onFatalError } from '@/api/client'
 import { endpoints } from '@/api/endpoints'
+import { pollJob } from '@/api/jobs'
 import { msg } from '@/api/messages'
 import type { Service, Session } from '@/api/types'
 import { Header, Main } from '@/components/shell/header'
@@ -87,10 +88,25 @@ export function App() {
 
   // A job that appears (started here, from the website, or found after a reload) gets the page.
   const activeJob = service?.job ?? null
+  const quietJob = useRef<string | null>(null)
   useEffect(() => {
+    // A start, stop, restart or removal that ended: if it failed, its page says why.
+    const ended = quietJob.current
+    if (ended && activeJob?.id !== ended) {
+      quietJob.current = null
+      endpoints.job(ended, 0).then(
+        (job) => {
+          if (job.status !== 'succeeded') navigate({ name: 'job', id: job.id })
+        },
+        (error: unknown) => {
+          if (!(error instanceof ApiError)) throw error
+        },
+      )
+    }
     if (!activeJob || seenJobs.current.has(activeJob.id)) return
     seenJobs.current.add(activeJob.id)
     if (pageJobs.has(activeJob.kind)) navigate({ name: 'job', id: activeJob.id }, { replace: true })
+    else quietJob.current = activeJob.id
   }, [activeJob])
 
   // A container that goes away (removed here or elsewhere): say so once; its folders stay.
@@ -108,6 +124,21 @@ export function App() {
     if (service && !service.installed && route.name === 'settings')
       navigate({ name: 'status' }, { replace: true })
   }, [service, route.name])
+
+  const follow = useCallback(
+    (jobId: string) => {
+      seenJobs.current.add(jobId)
+      const controller = new AbortController()
+      void pollJob(jobId, () => undefined, controller.signal).then(
+        async (view) => {
+          await refresh()
+          if (view.job && view.job.status !== 'succeeded') navigate({ name: 'job', id: jobId })
+        },
+        () => undefined,
+      )
+    },
+    [refresh],
+  )
 
   const retry = useCallback(() => {
     setFatal(null)
@@ -135,9 +166,10 @@ export function App() {
       </Main>
     )
   } else {
-    const state: PageState = { session, service, loadedVersion, refresh }
+    const state: PageState = { session, service, loadedVersion, refresh, follow }
     let page: React.ReactNode
-    if (route.name === 'job') page = <JobPage id={route.id} />
+    // Each job starts its page afresh (a retry, the next step of a plan).
+    if (route.name === 'job') page = <JobPage key={route.id} id={route.id} />
     else if (!service.installed) page = <Wizard />
     else if (route.name === 'settings') page = <SettingsPage />
     else page = <StatusPage />

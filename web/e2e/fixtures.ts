@@ -124,3 +124,28 @@ export async function tabTo(page: Page, target: Locator, { backwards = false, ma
   }
   await expect(target).toBeFocused()
 }
+
+/**
+ * On phones, every control is at least 44 px high (buttons, fields, segments,
+ * links drawn as buttons); links inside sentences are left out, as WCAG allows.
+ */
+export async function expectTouchTargets(page: Page) {
+  const small = await page.evaluate(() => {
+    const out: string[] = []
+    const controls = document.querySelectorAll<HTMLElement>(
+      'button, input, select, [role="radio"], a[class*="inline-flex"]',
+    )
+    for (const control of controls) {
+      const box = control.getBoundingClientRect()
+      if (box.width === 0 || box.height === 0 || control.closest('[aria-hidden="true"]')) continue
+      if (box.height < 44 || box.width < 44) {
+        const name = control.getAttribute('aria-label') ?? control.textContent.trim()
+        out.push(
+          `${control.tagName.toLowerCase()} "${name.slice(0, 30)}" ${Math.round(box.width)}×${Math.round(box.height)}`,
+        )
+      }
+    }
+    return out
+  })
+  expect(small, 'controls smaller than 44 × 44 px').toEqual([])
+}

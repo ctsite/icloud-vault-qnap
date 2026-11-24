@@ -2,7 +2,9 @@
 
 A QNAP app (QPKG) that installs and manages [Vault for iCloud](https://github.com/ctsite/icloud-vault) on QTS through Container Station.
 
-> **Status:** early planning. There is no code or release yet.
+> **Status:** in development. The management page (`web/`) works against a
+> mock of the manager; the manager program and the packaging are not written
+> yet, and there is no release.
 
 Vault for iCloud is a self-hosted Docker service that backs up the photos of one or more iCloud accounts and serves them as a web album. This package is only a way to run that service on a QNAP NAS; the service itself works the same anywhere Docker runs.
 
@@ -16,6 +18,15 @@ What the package is planned to do:
 The package's page only manages the container, and only QTS administrators can open it. Albums, accounts and settings are all on the Vault for iCloud website.
 
 It is planned for x86_64 models first and requires Container Station.
+
+## Development
+
+- [`docs/api.md`](docs/api.md): the API of the manager, the program on the
+  NAS that the management page talks to, and how it meets the service's
+  upgrade protocol.
+- [`web/`](web/README.md): the management page, a small React app built
+  into static files that QTS serves under `/IcloudVault/`. `npm run dev`
+  runs it against a mock of the manager.
 
 ## Not affiliated with Apple or QNAP
 

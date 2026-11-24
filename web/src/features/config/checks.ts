@@ -14,14 +14,17 @@ export interface FieldNote {
 
 /** The manager's notes on the folders (existing data, permissions), asked again shortly after each change. */
 export function useFolderNotes(config: Config | null): FolderNotes['fields'] {
-  const [notes, setNotes] = useState<FolderNotes['fields']>({})
+  const [answer, setAnswer] = useState<{ key: string; notes: FolderNotes['fields'] }>({
+    key: '',
+    notes: {},
+  })
   const key = config ? JSON.stringify(config.folders) : ''
   useEffect(() => {
     if (!config) return
     const controller = new AbortController()
     const timer = window.setTimeout(() => {
       endpoints.checkFolders(config, controller.signal).then(
-        (result) => setNotes(result.fields),
+        (result) => setAnswer({ key, notes: result.fields }),
         (error: unknown) => {
           if (!(error instanceof ApiError) && !(error instanceof DOMException)) throw error
         },
@@ -34,7 +37,8 @@ export function useFolderNotes(config: Config | null): FolderNotes['fields'] {
     // The key stands for the folders.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key])
-  return notes
+  // Notes about folders that have changed since are no longer true.
+  return answer.key === key ? answer.notes : {}
 }
 
 export type PortState =

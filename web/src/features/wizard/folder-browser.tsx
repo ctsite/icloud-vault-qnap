@@ -235,7 +235,7 @@ function BrowserBody({
               ) : (
                 <button
                   type="button"
-                  className="rounded-sm break-all text-primary underline underline-offset-[3px] max-md:min-h-11"
+                  className="rounded-sm break-all text-primary underline underline-offset-[3px] max-md:min-h-11 max-md:min-w-11"
                   onClick={() => open(crumb.path, path[index + 1]?.path ?? null)}
                 >
                   {crumb.name}

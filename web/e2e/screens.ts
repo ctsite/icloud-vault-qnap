@@ -527,3 +527,144 @@ export const screens: Screen[] = [
     },
   },
 ]
+
+/**
+ * Every failure reason of docs/api.md on the job kinds it can end, held at
+ * the end: the job page with its alert, steps and log.
+ */
+const failures: [kind: string, scenario: Scenario, reasons: string[]][] = [
+  [
+    'install',
+    'fresh',
+    [
+      'download_failed',
+      'disk_full',
+      'folder_unwritable',
+      'health_timeout',
+      'out_of_memory',
+      'exited',
+      'docker_error',
+      'unknown',
+    ],
+  ],
+  ['upgrade', 'running', ['disk_full', 'exited', 'docker_error', 'unknown']],
+  ['package', 'running', ['download_failed', 'disk_full', 'install_failed', 'unknown']],
+  [
+    'apply',
+    'ready',
+    ['folder_unwritable', 'port_in_use', 'out_of_memory', 'exited', 'docker_error'],
+  ],
+  ['start', 'ready', ['exited', 'docker_error']],
+  ['restart', 'ready', ['exited', 'unknown']],
+  ['stop', 'ready', ['docker_error']],
+  ['remove', 'ready', ['docker_error']],
+]
+
+for (const [kind, scenario, reasons] of failures) {
+  for (const reason of reasons) {
+    screens.push({
+      name: `failed-${kind}-${reason.replaceAll('_', '-')}`,
+      hash: job,
+      scenario,
+      tweaks: [`held-${kind}-${reason}`],
+      ready: async (page, tr) => {
+        await expect(page.getByRole('alert')).toBeVisible()
+        await expect(page.getByRole('list', { name: tr('Steps') })).toBeVisible()
+        await expect(page.getByRole('heading', { name: tr('Log'), exact: true })).toBeVisible()
+      },
+    })
+  }
+}
+
+screens.push(
+  {
+    name: 'status-stopping',
+    hash: '',
+    scenario: 'ready',
+    tweaks: ['held-stop-running'],
+    ready: async (page, tr) => {
+      await expect(page.getByText(tr('Stopping…'))).toBeVisible()
+    },
+  },
+  {
+    name: 'status-starting-job',
+    hash: '',
+    scenario: 'ready',
+    tweaks: ['stopped', 'held-start-running'],
+    ready: async (page, tr) => {
+      await expect(page.getByText(tr('Starting…'))).toBeVisible()
+    },
+  },
+  {
+    name: 'settings-restarting',
+    hash: '#/settings',
+    scenario: 'ready',
+    tweaks: ['held-restart-running'],
+    ready: async (page, tr) => {
+      await expect(page.getByRole('status').filter({ hasText: tr('Restarting…') })).toBeVisible()
+      await expect(page.getByRole('button', { name: tr('Restart'), exact: true })).toBeDisabled()
+    },
+  },
+  {
+    name: 'settings-removing',
+    hash: '#/settings',
+    scenario: 'ready',
+    tweaks: ['held-remove-running'],
+    ready: async (page, tr) => {
+      await expect(page.getByRole('status').filter({ hasText: tr('Removing…') })).toBeVisible()
+    },
+  },
+  {
+    name: 'status-job-banner',
+    hash: '#/',
+    scenario: 'running',
+    tweaks: ['job-upgrading'],
+    ready: async (page, tr) => {
+      // The job takes the page; coming back to the status shows the way to it.
+      await expect(page).toHaveURL(/#\/jobs\//)
+      await page.goto('./#/')
+      await expect(page.getByRole('link', { name: tr('Show progress') })).toBeVisible()
+    },
+  },
+  {
+    name: 'upgrade-cancelled',
+    hash: job,
+    scenario: 'running',
+    tweaks: ['job-cancelled'],
+    ready: async (page, tr) => {
+      await expect(
+        page.getByText(tr('Vault for iCloud cancelled its upgrade before anything changed.')),
+      ).toBeVisible()
+    },
+  },
+  {
+    name: 'status-service-blocked',
+    hash: '',
+    scenario: 'ready',
+    tweaks: ['service-blocked'],
+    ready: async (page, tr) => {
+      await expect(
+        page.getByText(tr('Needs package {version} first', { version: '1.3.0' })),
+      ).toBeVisible()
+      await expect(
+        page.getByRole('button', { name: tr('Upgrade the service only') }),
+      ).toBeDisabled()
+    },
+  },
+  {
+    name: 'install-failed-retry',
+    hash: '',
+    scenario: 'fresh',
+    tweaks: ['held-install-port_in_use'],
+    ready: async (page, tr) => {
+      await page.goto('./#/')
+      await expect(
+        page.getByText(
+          tr(
+            "These are the settings of the install that didn't finish. Change what the error was about, then create the container again.",
+          ),
+        ),
+      ).toBeVisible()
+    },
+  },
+)

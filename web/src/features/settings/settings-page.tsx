@@ -387,7 +387,7 @@ function LogsCard() {
 
 function ContainerCard() {
   const { t } = useTranslation()
-  const { service, refresh } = usePage()
+  const { service, refresh, follow } = usePage()
   const container = service.container
   const [confirm, setConfirm] = useState<'stop' | 'remove' | null>(null)
   const [pending, setPending] = useState<'start' | 'stop' | 'restart' | 'remove' | null>(null)
@@ -407,7 +407,8 @@ function ContainerCard() {
         restart: endpoints.restart,
         remove: endpoints.remove,
       }[kind]
-      await call()
+      const started = await call()
+      follow(started.jobId)
       await refresh()
       if (kind === 'stop') toast({ title: t('Stopping Vault for iCloud') })
       if (kind === 'restart') toast({ title: t('Restarting Vault for iCloud') })

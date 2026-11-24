@@ -112,6 +112,8 @@ test('refuses folders outside /share, chosen twice or inside each other', async 
     page.getByText(tr("A chosen folder can't be inside another chosen folder")).first(),
   ).toBeVisible()
   await page.getByRole('button', { name: tr('Next') }).click()
+  // Refused: the focus goes to the first field in error.
+  await expect(dataField(page, tr)).toBeFocused()
   await expect(page.getByRole('textbox', { name: tr('Port on the NAS') })).toHaveCount(0)
 
   await photoField(page, tr, 1, '/photos').fill('/share/Photos/iCloud')
@@ -146,6 +148,7 @@ test('adds a photo folder with its own container path, and makes a new folder', 
     .click()
   await expect(photoField(page, tr, 2, '/photos3')).toHaveValue('/share/Public')
   await page.getByRole('button', { name: tr('Next') }).click()
+  await expect(page.getByText(tr('This port is free'))).toBeVisible()
   await page.getByRole('button', { name: tr('Next') }).click()
   await expect(page.getByText('/share/Public → /photos3')).toBeVisible()
 })
@@ -195,7 +198,7 @@ test('says why the install failed and goes back to the same folders', async ({ p
   await expect(
     page.getByText(
       tr(
-        'These are the folders of the container that was removed. A new container continues with the data in them.',
+        "These are the settings of the install that didn't finish. Change what the error was about, then create the container again.",
       ),
     ),
   ).toBeVisible()
@@ -218,6 +221,7 @@ test('offers the folders of a removed container, and says their data is used', a
     ),
   ).toBeVisible()
   await page.getByRole('button', { name: tr('Next') }).click()
+  await expect(page.getByText(tr('This port is free'))).toBeVisible()
   await page.getByRole('button', { name: tr('Next') }).click()
   await page.getByRole('button', { name: tr('Create and start') }).click()
   // The data already has an administrator: no setup code.

@@ -26,3 +26,23 @@ test('says the NAS is out of reach', async ({ page, tr }) => {
   await open(page, '', 'running', 'offline')
   await expect(page.getByRole('heading', { name: tr("Can't reach the NAS") })).toBeVisible()
 })
+
+test('shows the ended session when it runs out while the page is open', async ({ page, tr }) => {
+  await open(page, '', 'ready', 'expires-soon')
+  await expect(page.getByRole('heading', { name: tr('Updates') })).toBeVisible()
+  // The next poll of the status gets 401.
+  await expect(page.getByRole('heading', { name: tr('Your QTS session has ended') })).toBeVisible({
+    timeout: 12_000,
+  })
+})
+
+test('follows the job that is already running when the NAS answers busy', async ({ page, tr }) => {
+  await open(page, '', 'ready', 'service-update', 'website-upgrade-soon')
+  const upgrade = page.getByRole('button', { name: tr('Upgrade the service') })
+  await expect(upgrade).toBeEnabled()
+  // The website's upgrade starts on the NAS before the page has heard of it.
+  await page.waitForTimeout(2300)
+  await upgrade.click()
+  await expect(page).toHaveURL(/#\/jobs\/j0001$/)
+  await expect(page.getByText(tr('Asked for on the Vault for iCloud website'))).toBeVisible()
+})

@@ -86,7 +86,7 @@ function StatusCard({
   job: Job | null
 }) {
   const { t } = useTranslation()
-  const { refresh } = usePage()
+  const { refresh, follow } = usePage()
   const now = useNow(15_000)
   const up =
     container.status === 'running' ||
@@ -100,7 +100,8 @@ function StatusCard({
   const start = async (kind: 'start' | 'restart') => {
     setStarting(true)
     try {
-      await (kind === 'start' ? endpoints.start() : endpoints.restart())
+      const started = await (kind === 'start' ? endpoints.start() : endpoints.restart())
+      follow(started.jobId)
       await refresh()
     } catch (error) {
       if (!(error instanceof ApiError)) throw error

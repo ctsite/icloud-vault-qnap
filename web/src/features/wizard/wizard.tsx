@@ -128,15 +128,25 @@ export function Wizard() {
     })
   }
 
-  const next = () => {
+  const next = async () => {
     setSubmitted(true)
     if (step === 0) {
-      const blocking =
-        Object.keys(problems).length > 0 ||
-        Object.values(notes).some((note) => note.level === 'error')
-      if (blocking) {
+      if (Object.keys(problems).length > 0) {
         focusFirstInvalid()
         return
+      }
+      // The manager's word on these folders, now (the notes on screen may lag a keystroke).
+      try {
+        const checked = await endpoints.checkFolders(config)
+        const refused = Object.entries(checked.fields).filter(([, note]) => note.level === 'error')
+        if (refused.length > 0) {
+          setServerFields(Object.fromEntries(refused.map(([field, note]) => [field, note.msg])))
+          focusFirstInvalid()
+          return
+        }
+      } catch (error) {
+        // Without an answer the manager still checks them when the container is created.
+        if (!(error instanceof ApiError)) throw error
       }
       setConfig(normalized(config))
       setBrowsing(null)
@@ -213,9 +223,13 @@ export function Wizard() {
       {step === 0 && service.previous ? (
         <Alert tone="info" className="max-w-[820px]">
           <p>
-            {t(
-              'These are the folders of the container that was removed. A new container continues with the data in them.',
-            )}
+            {service.previousKind === 'failed'
+              ? t(
+                  "These are the settings of the install that didn't finish. Change what the error was about, then create the container again.",
+                )
+              : t(
+                  'These are the folders of the container that was removed. A new container continues with the data in them.',
+                )}
           </p>
         </Alert>
       ) : null}
@@ -229,7 +243,7 @@ export function Wizard() {
             className="flex min-w-0 flex-[999_1_520px] flex-col"
             onSubmit={(event) => {
               event.preventDefault()
-              next()
+              void next()
             }}
           >
             <div className="px-5 py-[22px] md:px-6">
@@ -278,7 +292,7 @@ export function Wizard() {
           className="flex max-w-[820px] flex-col"
           onSubmit={(event) => {
             event.preventDefault()
-            next()
+            void next()
           }}
         >
           <div className="flex flex-col gap-[22px] px-5 py-[22px] md:px-6">
@@ -501,7 +515,7 @@ function SummaryRow({
             type="button"
             aria-label={change}
             onClick={onChange}
-            className="flex-none text-sm text-primary underline underline-offset-[3px] max-md:min-h-11"
+            className="flex-none text-sm text-primary underline underline-offset-[3px] max-md:min-h-11 max-md:min-w-11"
           >
             {t('Change')}
           </button>

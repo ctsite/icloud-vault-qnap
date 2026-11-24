@@ -306,6 +306,7 @@
   "There is not enough free space on the NAS for the download.": "NAS 上的空間不夠下載。",
   "There is nothing to upgrade": "沒有可以升級的項目",
   "These are the folders of the container that was removed. A new container continues with the data in them.": "這些是先前移除的容器用的資料夾，新的容器會接著使用裡面的資料。",
+  "These are the settings of the install that didn't finish. Change what the error was about, then create the container again.": "這些是沒有完成的安裝所用的設定。修改出錯的地方後，再建立一次容器。",
   "This NAS user no longer exists": "這個 NAS 使用者已經不存在",
   "This folder already holds Vault for iCloud data (version {version}); the new container continues with it": "這個資料夾裡已經有 Vault for iCloud 的資料（版本{version}），新的容器會接著使用",
   "This folder does not exist, and neither does the folder above it": "這個資料夾不存在，上一層資料夾也不存在",

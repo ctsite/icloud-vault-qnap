@@ -10,6 +10,11 @@ export interface PageState {
   loadedVersion: string
   /** Asks the manager again, now. */
   refresh: () => Promise<void>
+  /**
+   * Follows a start, stop, restart or removal this page asked for: the state
+   * is refreshed when it ends, and a failure opens the job's page.
+   */
+  follow: (jobId: string) => void
 }
 
 export const PageContext = createContext<PageState | null>(null)

@@ -5,7 +5,9 @@
  * holds a job at one moment (`frozenAt`), so the screen always looks the same.
  */
 import { copy, defaultConfig, iso, releases, upToDate, type MockDb } from './db'
-import { startJob, totalMs } from './sim'
+import { failureKey, startJob, totalMs } from './sim'
+
+import type { JobKind } from '@/api/types'
 
 /** 10:23:12 in Taipei, where the end-to-end tests run: the times of held jobs read as in the designs. */
 const heldStart = Date.parse('2026-11-24T02:23:12Z')
@@ -180,6 +182,8 @@ export const tweaks: Record<string, (db: MockDb) => void> = {
     })
     job.frozenAt = totalMs(job)
     job.applied = true
+    db.previous = job.config
+    db.previousKind = 'failed'
   },
   'job-applying': (db) => {
     if (!db.config) return
@@ -201,6 +205,28 @@ export const tweaks: Record<string, (db: MockDb) => void> = {
     job.frozenAt = totalMs(job)
     job.applied = true
   },
+  'job-cancelled': (db) => {
+    db.failures.cancel = true
+    holdUpgrade(db, 'end', 'service').applied = true
+  },
+  'service-blocked': (db) => {
+    db.updates.package.available = null
+    db.updates.service.available = { ...copy(releases.service), requiresPackage: '1.3.0' }
+  },
+  /** The website starts an upgrade two seconds after the page opens (the page has not seen it yet). */
+  'website-upgrade-soon': (db) => {
+    startJob(db, {
+      kind: 'upgrade',
+      origin: 'service',
+      from: '1.3.2',
+      to: '1.4.0',
+      startedAt: Date.now() + 2000,
+    })
+  },
+  /** The QTS session ends three seconds after the page opens. */
+  'expires-soon': (db) => {
+    db.expiresAt = Date.now() + 3000
+  },
   // Failures for flows
   'fail-download': (db) => {
     db.failures.upgrade = 'download_failed'
@@ -221,6 +247,9 @@ export const tweaks: Record<string, (db: MockDb) => void> = {
   },
   'fail-signature': (db) => {
     db.failures.package = 'signature_refused'
+  },
+  'fail-start': (db) => {
+    db.failures.start = 'exited'
   },
   'fail-apply': (db) => {
     db.failures.apply = 'health_timeout'
@@ -252,8 +281,56 @@ export const tweaks: Record<string, (db: MockDb) => void> = {
   },
 }
 
+const heldKinds: Record<string, JobKind> = {
+  install: 'install',
+  upgrade: 'upgrade',
+  package: 'package_upgrade',
+  apply: 'apply',
+  start: 'start',
+  stop: 'stop',
+  restart: 'restart',
+  remove: 'remove',
+}
+
+/**
+ * `held-<kind>-<reason>`: a job of that kind held at its end, failed for
+ * that reason (`held-install-disk_full`, `held-start-exited`), or held while
+ * it runs (`held-stop-running`).
+ */
+function holdJob(db: MockDb, name: string): boolean {
+  const match = /^held-(\w+)-(\w+)$/.exec(name)
+  const kind = match?.[1] ? heldKinds[match[1]] : undefined
+  const reason = match?.[2]
+  if (!kind || !reason) return false
+  if (reason !== 'running') {
+    ;(db.failures as Record<string, unknown>)[failureKey[kind]] = reason
+  }
+  const upgrade = kind === 'upgrade' || kind === 'package_upgrade'
+  const job = startJob(db, {
+    kind,
+    from: kind === 'package_upgrade' ? '1.1.0' : upgrade ? '1.3.2' : null,
+    to: kind === 'package_upgrade' ? '1.2.0' : upgrade ? '1.4.0' : null,
+    config:
+      kind === 'install'
+        ? (db.previous ?? copy(defaultConfig))
+        : kind === 'apply' && db.config
+          ? { ...copy(db.config), port: 8090 }
+          : null,
+    startedAt: heldStart,
+  })
+  job.frozenAt = reason === 'running' ? Math.min(1500, totalMs(job) / 2) : totalMs(job)
+  // Held at the end: what it did to the rest is part of the scenario already.
+  if (reason !== 'running') job.applied = true
+  if (reason !== 'running' && kind === 'install') {
+    db.previous = job.config
+    db.previousKind = 'failed'
+  }
+  return true
+}
+
 export function applyTweaks(db: MockDb, names: readonly string[]): void {
   for (const name of names) {
+    if (holdJob(db, name)) continue
     const tweak = tweaks[name]
     if (!tweak) throw new Error(`unknown mock tweak ${name}`)
     tweak(db)

@@ -62,8 +62,10 @@ export interface Service {
   job: Job | null
   /** Only when not installed: what the wizard starts from. */
   defaults?: Config
-  /** Only when not installed: the config of the container removed last. */
+  /** Only when not installed: the config of the container removed last, or of an install that failed. */
   previous?: Config | null
+  /** Why `previous` is there: `removed` (a container was removed) or `failed` (an install did not finish). */
+  previousKind?: 'removed' | 'failed' | null
   image?: ImageInfo
 }
 
