@@ -128,8 +128,8 @@ export const tweaks: Record<string, (db: MockDb) => void> = {
     job.applied = true
     job.result = {
       version: '1.4.0',
-      restartedAt: iso(heldStart + totalMs(job)),
-      downtimeSeconds: 44,
+      restartedAt: iso(heldStart + 108_000),
+      downtimeSeconds: 108,
     }
     if (db.container) db.container.version = '1.4.0'
     db.updates = upToDate({ package: '1.2.0', service: '1.4.0' }, Date.now() - 120_000)

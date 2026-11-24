@@ -164,6 +164,7 @@ export function FolderFields({
   onBlur,
   idPrefix,
   layout = 'stack',
+  children,
 }: {
   config: Config
   notes: Record<string, FieldNote>
@@ -173,6 +174,8 @@ export function FolderFields({
   onBlur?: (field: string) => void
   idPrefix: string
   layout?: 'stack' | 'grid'
+  /** More fields in the same grid (the port and the user, in settings). */
+  children?: React.ReactNode
 }) {
   const { t } = useTranslation()
   const setFolders = (folders: Partial<Config['folders']>) =>
@@ -287,11 +290,13 @@ export function FolderFields({
           </p>
         ) : null}
       </fieldset>
+      {children}
     </div>
   )
 }
 
 export function PortField({
+  wide = false,
   id,
   label,
   value,
@@ -309,6 +314,8 @@ export function PortField({
   badge?: React.ReactNode
   submitError?: Msg | null
   onChange: (value: string) => void
+  /** Fill its column (settings) instead of a short field. */
+  wide?: boolean
 }) {
   const { t } = useTranslation()
   const note: FieldNote | null = submitError
@@ -328,7 +335,7 @@ export function PortField({
         aria-invalid={note?.level === 'error' ? true : undefined}
         aria-describedby={`${id}-status ${id}-hint`}
         onChange={(event) => onChange(event.target.value)}
-        className={cn(inputClass, 'tabular-nums md:max-w-[200px]')}
+        className={cn(inputClass, 'tabular-nums', !wide && 'md:max-w-[200px]')}
       />
       <div id={`${id}-status`} aria-live="polite">
         {state.state === 'checking' && !submitError ? (
@@ -354,6 +361,7 @@ export function PortField({
 }
 
 export function UserField({
+  wide = false,
   id,
   users,
   value,
@@ -367,6 +375,8 @@ export function UserField({
   hint: string
   submitError?: Msg | null
   onChange: (user: Config['user']) => void
+  /** Fill its column (settings) instead of a short field. */
+  wide?: boolean
 }) {
   const { t } = useTranslation()
   const options = (users ?? [value]).map((user) => ({
@@ -390,7 +400,7 @@ export function UserField({
           const user = users?.find((candidate) => candidate.name === name)
           if (user) onChange({ name: user.name, uid: user.uid, gid: user.gid })
         }}
-        className="w-full md:max-w-[360px]"
+        className={cn('w-full', !wide && 'md:max-w-[360px]')}
       />
       {submitError ? (
         <NoteLine id={`${id}-note`} note={{ level: 'error', msg: submitError }} />

@@ -180,9 +180,9 @@ function SettingsFormFor({ saved }: { saved: Config }) {
               setServerFields({})
             }}
             onBrowse={setBrowsing}
-          />
-          <div className="grid grid-cols-[repeat(auto-fit,minmax(min(300px,100%),1fr))] gap-[18px]">
+          >
             <PortField
+              wide
               id="settings-port"
               label={t('Port on the NAS')}
               value={portText}
@@ -203,6 +203,7 @@ function SettingsFormFor({ saved }: { saved: Config }) {
               }}
             />
             <UserField
+              wide
               id="settings-user"
               users={users}
               value={draft.user}
@@ -210,7 +211,7 @@ function SettingsFormFor({ saved }: { saved: Config }) {
               hint={t('Backed-up photo files belong to this NAS user.')}
               onChange={(user) => setDraft({ ...draft, user })}
             />
-          </div>
+          </FolderFields>
           {changes.length > 0 ? (
             <div
               role="region"
