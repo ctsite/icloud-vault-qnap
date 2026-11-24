@@ -543,6 +543,7 @@ function withOtherFailure(
   kind: JobKind,
   built: Built,
   origin: 'page' | 'service',
+  from: string | null,
 ): Built {
   if (kind === 'upgrade' && origin === 'service' && db.failures.cancel) {
     const index = built.script.findIndex((step) => step.key === 'prepare')
@@ -581,8 +582,14 @@ function withOtherFailure(
     step.logEnd =
       reason === 'exited'
         ? [
-            say(msg('The new container stopped with exit code {exitCode}'), { exitCode: 3 }),
-            say(msg('Last output of the new container:')),
+            kind === 'start' || kind === 'restart'
+              ? say(msg('The container stopped with exit code {exitCode}'), { exitCode: 3 })
+              : say(msg('The new container stopped with exit code {exitCode}'), { exitCode: 3 }),
+            say(
+              kind === 'start' || kind === 'restart'
+                ? msg('Last output of the container:')
+                : msg('Last output of the new container:'),
+            ),
             { raw: 'ERROR /photos is not writable by uid 1001' },
           ]
         : [say(msg('Something went wrong on the NAS: {error}'), { error })]
@@ -596,6 +603,17 @@ function withOtherFailure(
     })
   }
   let outcome: MockJob['outcome'] = 'failed'
+  // The old container was stopped already: the manager puts it back.
+  if (kind === 'upgrade' && key === 'create' && from) {
+    script.splice(script.length - 1, 1, {
+      key: 'rollback',
+      label: m(msg('Switch back to {version}'), { version: from }),
+      ms: 11 * s,
+      detail: m(msg('The previous container is back and passed its health check')),
+      logEnd: [say(msg('{version} passed its health check; switched back'), { version: from })],
+    })
+    outcome = 'rolled_back'
+  }
   if (kind === 'apply' && key !== 'stop') {
     script.splice(script.length - 1, 1, {
       key: 'rollback',
@@ -610,6 +628,7 @@ function withOtherFailure(
     script,
     outcome,
     failure: failure(reason, {
+      previous: outcome === 'rolled_back' && kind === 'upgrade' ? from : null,
       exitCode: reason === 'exited' ? 3 : null,
       freeBytes: reason === 'disk_full' ? 120_000_000 : null,
       detail:
@@ -653,7 +672,7 @@ export function startJob(db: MockDb, spec: NewJob): MockJob {
     default:
       built = simpleScript(spec.kind)
   }
-  built = withOtherFailure(db, spec.kind, built, origin)
+  built = withOtherFailure(db, spec.kind, built, origin, spec.from ?? null)
   const job: MockJob = {
     id: `j${String(db.nextId++).padStart(4, '0')}`,
     kind: spec.kind,

@@ -414,9 +414,7 @@ export const screens: Screen[] = [
     ready: async (page, tr) => {
       await page.getByRole('textbox', { name: tr('Port on the NAS') }).fill('8090')
       await expect(
-        page.getByText(
-          tr('Another container uses this port ({name})', { name: 'media-server' }),
-        ),
+        page.getByText(tr('Another container uses this port ({name})', { name: 'media-server' })),
       ).toBeVisible()
     },
   },
@@ -644,7 +642,7 @@ screens.push(
     tweaks: ['service-blocked'],
     ready: async (page, tr) => {
       await expect(
-        page.getByText(tr('Needs package {version} first', { version: '1.3.0' })),
+        page.getByText(tr('Needs package {version}, which is not out yet', { version: '1.3.0' })),
       ).toBeVisible()
       await expect(
         page.getByRole('button', { name: tr('Upgrade the service only') }),

@@ -752,12 +752,14 @@ Every Msg key the manager sends, by where it appears. Placeholders as listed.
 - `Removed the old container {name}`
 - `The new container stopped: out of memory`
 - `The new container stopped with exit code {exitCode}`
+- `The container stopped with exit code {exitCode}`
 - `Did not pass the health check within {seconds} seconds`
 - `Removed the new container and gave {name} its name back`
 - `Put the database copy back`
 - `{version} passed its health check; switched back`
 - `The previous settings passed the health check; switched back`
 - `Last output of the new container:`
+- `Last output of the container:`
 - `Vault for iCloud asked to upgrade to {to}`
 - `Waiting for Vault for iCloud to pause its syncs and back up its database`
 - `Vault for iCloud is ready; replacing the container`

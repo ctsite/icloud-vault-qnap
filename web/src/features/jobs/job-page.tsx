@@ -353,7 +353,7 @@ function Outcome({
         <p className="font-semibold">{headline}</p>
         <p className="text-sm">
           {joinSentences([
-            failure ? failureReason(t, failure) : null,
+            failure ? failureReason(t, failure, job.kind) : null,
             after,
             failure ? failureAdvice(t, failure) : null,
           ])}
@@ -465,7 +465,7 @@ function PackageUpgrade({
             <p className="font-semibold">{t("The package wasn't upgraded")}</p>
             <p className="text-sm">
               {joinSentences([
-                failureReason(t, job.failure),
+                failureReason(t, job.failure, job.kind),
                 t('This package and the service are unchanged.'),
                 failureAdvice(t, job.failure),
               ])}

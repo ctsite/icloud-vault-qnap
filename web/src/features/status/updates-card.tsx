@@ -163,7 +163,11 @@ export function UpdatesCard() {
                   </Button>
                   {plan.requiredPackage ? (
                     <span id="needs-package" className="text-cap font-semibold text-st-warn">
-                      {t('Needs package {version} first', { version: plan.requiredPackage })}
+                      {plan.serviceBlocked
+                        ? t('Needs package {version}, which is not out yet', {
+                            version: plan.requiredPackage,
+                          })
+                        : t('Needs package {version} first', { version: plan.requiredPackage })}
                     </span>
                   ) : null}
                 </span>

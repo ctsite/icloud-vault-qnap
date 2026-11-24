@@ -111,8 +111,14 @@ export function jobDoneTitle(t: TFunction, job: Job): string {
       case 'upgrade':
       case 'package_upgrade':
         return t("The upgrade didn't finish")
-      default:
-        return t("That didn't work")
+      case 'start':
+        return t("The container didn't start")
+      case 'stop':
+        return t("The container didn't stop")
+      case 'restart':
+        return t("The container didn't restart")
+      case 'remove':
+        return t("The container wasn't removed")
     }
   }
   switch (job.kind) {
@@ -136,7 +142,9 @@ export function jobDoneTitle(t: TFunction, job: Job): string {
 }
 
 /** Why a job failed, in plain words: what happened. */
-export function failureReason(t: TFunction, failure: Failure): string {
+export function failureReason(t: TFunction, failure: Failure, kind: JobKind): string {
+  // Only an upgrade has a new version; elsewhere it is the container that failed.
+  const upgrade = kind === 'upgrade'
   switch (failure.reason) {
     case 'download_failed':
       return t("The download didn't work: the NAS couldn't reach GitHub's servers.")
@@ -151,15 +159,23 @@ export function failureReason(t: TFunction, failure: Failure): string {
     case 'folder_unwritable':
       return t("The run-as user can't write to one of the folders.")
     case 'health_timeout':
-      return t("The new version didn't pass its health check within {seconds} seconds.", {
-        seconds: failure.seconds ?? 120,
-      })
+      return upgrade
+        ? t("The new version didn't pass its health check within {seconds} seconds.", {
+            seconds: failure.seconds ?? 120,
+          })
+        : t("The container didn't pass its health check within {seconds} seconds.", {
+            seconds: failure.seconds ?? 120,
+          })
     case 'out_of_memory':
-      return t('The new version ran out of memory while starting and was stopped by the system.')
+      return upgrade
+        ? t('The new version ran out of memory while starting and was stopped by the system.')
+        : t('The container ran out of memory while starting and was stopped by the system.')
     case 'exited':
-      return t('The new version stopped by itself (exit code {code}).', {
-        code: failure.exitCode ?? 1,
-      })
+      return upgrade
+        ? t('The new version stopped by itself (exit code {code}).', {
+            code: failure.exitCode ?? 1,
+          })
+        : t('The container stopped by itself (exit code {code}).', { code: failure.exitCode ?? 1 })
     case 'checksum_mismatch':
       return t(
         "The downloaded file doesn't match the SHA-256 published on GitHub, so it wasn't installed.",
