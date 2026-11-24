@@ -65,15 +65,13 @@ export function Toaster({ label }: { label: string }) {
   const toasts = useToasts()
   return (
     <section aria-label={label} className="pointer-events-none fixed inset-x-4 bottom-6 z-[60]">
-      <ol
-        role="status"
-        aria-live="polite"
-        className="m-0 flex list-none flex-col items-center gap-2 p-0"
-      >
-        {toasts.map((item) => (
-          <ToastView key={item.id} item={item} />
-        ))}
-      </ol>
+      <div role="status" aria-live="polite">
+        <ol className="m-0 flex list-none flex-col items-center gap-2 p-0">
+          {toasts.map((item) => (
+            <ToastView key={item.id} item={item} />
+          ))}
+        </ol>
+      </div>
     </section>
   )
 }

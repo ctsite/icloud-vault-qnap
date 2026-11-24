@@ -56,6 +56,11 @@ export default defineConfig([
   {
     files: ['e2e/**/*.ts', '*.config.ts', 'csp.ts', 'scripts/**/*.ts'],
     languageOptions: { globals: globals.node },
+    rules: {
+      // Playwright fixtures take `use` and destructure what they need, even nothing.
+      'react-hooks/rules-of-hooks': 'off',
+      'no-empty-pattern': 'off',
+    },
   },
   {
     files: ['**/*.{js,mjs}'],

@@ -489,24 +489,24 @@ function SummaryRow({
 }) {
   const { t } = useTranslation()
   return (
-    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-4 gap-y-1 border-t border-border px-5 py-3.5 md:grid-cols-[minmax(110px,160px)_minmax(0,1fr)_auto] md:px-6">
-      <dt className="text-sm text-muted-foreground max-md:col-span-2">{term}</dt>
-      <dd className="flex min-w-0 flex-col gap-0.5">
-        <span className="text-sm break-all">{value}</span>
-        {sub ? <span className="text-cap text-muted-foreground">{sub}</span> : null}
+    <div className="grid grid-cols-1 gap-x-4 gap-y-1 border-t border-border px-5 py-3.5 md:grid-cols-[minmax(110px,160px)_minmax(0,1fr)] md:px-6">
+      <dt className="text-sm text-muted-foreground">{term}</dt>
+      <dd className="flex min-w-0 items-baseline gap-4">
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="text-sm break-all">{value}</span>
+          {sub ? <span className="text-cap text-muted-foreground">{sub}</span> : null}
+        </span>
+        {change && onChange ? (
+          <button
+            type="button"
+            aria-label={change}
+            onClick={onChange}
+            className="flex-none text-sm text-primary underline underline-offset-[3px] max-md:min-h-11"
+          >
+            {t('Change')}
+          </button>
+        ) : null}
       </dd>
-      {change && onChange ? (
-        <button
-          type="button"
-          aria-label={change}
-          onClick={onChange}
-          className="self-start text-sm text-primary underline underline-offset-[3px] max-md:min-h-11"
-        >
-          {t('Change')}
-        </button>
-      ) : (
-        <span />
-      )}
     </div>
   )
 }

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { ApiError, logDownloadUrl } from '@/api/client'
+import { ApiError, fetchFile } from '@/api/client'
 import { endpoints } from '@/api/endpoints'
 import type { Config, LogLine, Msg } from '@/api/types'
 import { navigate } from '@/app/route'
@@ -28,6 +28,7 @@ import { FolderFields, PortField, UserField, type BrowseTarget } from '@/feature
 import { FolderBrowser } from '@/features/wizard/folder-browser'
 import { busyLabel } from '@/i18n/labels'
 import { configFolderProblems, normalizeFolder } from '@/lib/folders'
+import { downloadText } from '@/lib/clipboard'
 import { useDocumentVisible } from '@/lib/hooks'
 import { parsePort, serviceUrl } from '@/lib/port'
 
@@ -309,6 +310,8 @@ function LogsCard() {
       window.clearInterval(timer)
     }
   }, [errorsOnly, visible])
+  const [downloading, setDownloading] = useState(false)
+  const [downloadError, setDownloadError] = useState<ApiError | null>(null)
   // Lines of the other choice are not shown while this one loads.
   const lines = loaded?.filter === errorsOnly ? loaded.lines : null
   const truncated = loaded?.filter === errorsOnly && loaded.truncated
@@ -331,11 +334,24 @@ function LogsCard() {
             { value: 'errors', label: t('Errors only') },
           ]}
         />
-        <Button asChild variant="secondary" size="sm">
-          <a href={logDownloadUrl} download>
-            <DownloadIcon size={16} />
-            {t('Download log')}
-          </a>
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={downloading}
+          onClick={() => {
+            setDownloading(true)
+            setDownloadError(null)
+            fetchFile('/service/logs/download')
+              .then(({ name, text }) => downloadText(name, text))
+              .catch((error: unknown) => {
+                if (!(error instanceof ApiError)) throw error
+                setDownloadError(error)
+              })
+              .finally(() => setDownloading(false))
+          }}
+        >
+          <DownloadIcon size={16} />
+          {t('Download log')}
         </Button>
       </div>
       <LogView
@@ -354,6 +370,11 @@ function LogsCard() {
               : undefined
         }
       />
+      {downloadError ? (
+        <p role="alert" className="text-cap text-st-err">
+          <MsgText msg={downloadError.msg} />
+        </p>
+      ) : null}
       {truncated ? (
         <p className="text-cap text-muted-foreground">
           {t('Older lines are in the downloaded log.')}

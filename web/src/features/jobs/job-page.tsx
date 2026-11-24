@@ -422,6 +422,30 @@ function PackageUpgrade({
     }
   }, [job.status, loadedVersion])
 
+  // Upgrade everything: once this step is done, the next one has the page (even if it is over).
+  const plan = job.plan
+  useEffect(() => {
+    if (job.status !== 'succeeded' || !plan) return
+    let stopped = false
+    const follow = async () => {
+      try {
+        const { jobs } = await endpoints.jobs()
+        const next = jobs.find(
+          (candidate) => candidate.plan?.id === plan.id && candidate.plan.step === plan.step + 1,
+        )
+        if (!stopped && next) navigate({ name: 'job', id: next.id }, { replace: true })
+      } catch (caught) {
+        if (!(caught instanceof ApiError)) throw caught
+      }
+    }
+    void follow()
+    const timer = window.setInterval(() => void follow(), 2000)
+    return () => {
+      stopped = true
+      window.clearInterval(timer)
+    }
+  }, [job.status, plan])
+
   const failed = final && job.status !== 'succeeded'
   return (
     <Main narrow>

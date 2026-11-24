@@ -36,6 +36,8 @@ export const endpoints = {
   updates: (signal?: AbortSignal) => api.get<Updates>('/updates', { signal }),
   checkUpdates: () => api.post<Updates>('/updates/check'),
   upgrade: (target: UpgradeTarget) => api.post<Started>('/upgrades', { target }),
+  jobs: (active = false) =>
+    api.get<{ jobs: Job[] }>('/jobs', { query: { active: active ? 1 : undefined } }),
   job: (id: string, offset: number, signal?: AbortSignal) =>
     api.get<Job>(`/jobs/${encodeURIComponent(id)}`, { query: { offset }, signal }),
   folders: (path: string | null, signal?: AbortSignal) =>

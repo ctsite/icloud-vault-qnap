@@ -134,5 +134,37 @@ export const api = {
   del: <T>(path: string, options?: RequestOptions) => apiRequest<T>('DELETE', path, options),
 }
 
-/** The address of the container log download (a plain link: GET, the session cookie goes along). */
-export const logDownloadUrl = `${apiBase}/service/logs/download`
+/**
+ * A file the manager offers (the whole container log): its name from
+ * Content-Disposition and its text. Fetched rather than followed as a link,
+ * so a session that has ended shows on the page instead of in a download.
+ */
+export async function fetchFile(path: string): Promise<{ name: string; text: string }> {
+  let response: Response
+  try {
+    response = await fetch(`${apiBase}${path}`, { credentials: 'same-origin', cache: 'no-store' })
+  } catch {
+    throw new ApiError(
+      0,
+      { code: 'network' },
+      { key: msg("Can't reach the NAS. Check the network connection and try again.") },
+    )
+  }
+  if (!response.ok) {
+    const envelope = (await response.json().catch(() => null)) as Envelope<never> | null
+    const body = envelope && !envelope.ok ? envelope.error : { code: 'http' }
+    throw new ApiError(
+      response.status,
+      body,
+      'msg' in body && body.msg
+        ? body.msg
+        : {
+            key: msg("The NAS didn't answer properly (HTTP {status}). Try again in a moment."),
+            args: { status: response.status },
+          },
+    )
+  }
+  const disposition = response.headers.get('Content-Disposition') ?? ''
+  const name = /filename="?([^";]+)"?/.exec(disposition)?.[1] ?? 'icloud-vault.log'
+  return { name, text: await response.text() }
+}

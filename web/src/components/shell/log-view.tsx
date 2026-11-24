@@ -34,8 +34,9 @@ export function LogView({
   const { t } = useTranslation()
   return (
     <div
-      role={live ? 'log' : 'region'}
-      aria-label={label}
+      // A running job's log is announced; a long log scrolls and is reachable by keyboard.
+      role={live ? 'log' : scroll ? 'region' : undefined}
+      aria-label={live || scroll ? label : undefined}
       tabIndex={scroll ? 0 : undefined}
       className={cn(
         'rounded-[10px] bg-[#101415] px-4 py-3 font-mono text-[12px] leading-5 text-[#d6dcdd] md:leading-[21px]',

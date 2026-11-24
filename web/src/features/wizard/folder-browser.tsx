@@ -49,12 +49,11 @@ export function FolderBrowser(props: FolderBrowserProps) {
   if (!wide) {
     return (
       <Dialog open onOpenChange={(open) => !open && props.onClose()}>
-        <DialogContent aria-describedby={undefined} className="max-w-[480px]">
-          <DialogTitle className="sr-only">{props.title}</DialogTitle>
+        <DialogContent className="max-w-[480px]">
           <DialogDescription className="sr-only">
             {t('Folders under /share on the NAS')}
           </DialogDescription>
-          <BrowserBody {...props} titleId={titleId} />
+          <BrowserBody {...props} titleId={titleId} inDialog />
         </DialogContent>
       </Dialog>
     )
@@ -98,7 +97,8 @@ function BrowserBody({
   onChoose,
   onClose,
   titleId,
-}: FolderBrowserProps & { titleId: string }) {
+  inDialog = false,
+}: FolderBrowserProps & { titleId: string; inDialog?: boolean }) {
   const { t } = useTranslation()
   const [listing, setListing] = useState<FolderListing | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
@@ -208,9 +208,17 @@ function BrowserBody({
   return (
     <>
       <div className="flex items-center gap-2 pt-4 pr-4 pb-2 pl-5">
-        <h2 id={titleId} ref={headingRef} tabIndex={-1} className="flex-1 text-md outline-none">
-          {title}
-        </h2>
+        {inDialog ? (
+          <DialogTitle asChild className="text-md">
+            <h2 ref={headingRef} tabIndex={-1} className="flex-1 text-md outline-none">
+              {title}
+            </h2>
+          </DialogTitle>
+        ) : (
+          <h2 id={titleId} ref={headingRef} tabIndex={-1} className="flex-1 text-md outline-none">
+            {title}
+          </h2>
+        )}
         <Button variant="ghost" size="icon-sm" aria-label={t('Close')} onClick={onClose}>
           <CloseIcon size={16} />
         </Button>
