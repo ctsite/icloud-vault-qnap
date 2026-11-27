@@ -30,10 +30,11 @@ export const buttonVariants = cva(
         glass: 'border-white/12 bg-[rgba(20,24,25,0.55)] text-[#f2f4f4] backdrop-blur-[10px]',
       },
       size: {
-        // Small buttons grow to the 44 px touch target on phones.
-        sm: 'h-8 gap-1.5 px-3 text-[13px] max-md:h-11',
+        // Small buttons grow to the 44 px touch target on phones, also when
+        // their word is short (two CJK characters are narrower on Linux).
+        sm: 'h-8 gap-1.5 px-3 text-[13px] max-md:h-11 max-md:min-w-11',
         // Phones: every button is a 44 px touch target.
-        default: 'max-md:h-11',
+        default: 'max-md:h-11 max-md:min-w-11',
         lg: 'h-12 px-5 text-[16px]',
         icon: 'w-10 px-0 max-md:size-11',
         'icon-sm': 'h-8 w-8 px-0 max-md:size-11',
