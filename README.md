@@ -124,6 +124,11 @@ attached: the manager takes package upgrades only from there.
 
 ## License
 
+The manager is built from Rust crates and the page from npm packages, under
+permissive licences of their own; the package carries their notices
+(`licenses/rust-crates.txt`, here as [licenses/rust-crates.txt](licenses/rust-crates.txt),
+and `web/licenses/` for the page's packages and fonts).
+
 Licensed under either of
 
 - Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))

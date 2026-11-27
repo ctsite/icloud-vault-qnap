@@ -163,6 +163,10 @@ $docker run --rm --init --name "$prefix-qbuild-$$" $run_args \
         install -m 644 src/icons/IcloudVault.png src/icons/IcloudVault_80.png src/icons/IcloudVault_gray.png $s/icons/
         install -m 755 src/shared/IcloudVault.sh $s/shared/
         install -m 644 src/shared/.qpkg_icon_256.png $s/shared/
+        # The licences: the package'"'"'s own and those of the crates the manager is built from (the
+        # page carries the npm packages'"'"' and the fonts'"'"' in web/licenses/).
+        mkdir -p $s/shared/licenses
+        install -m 644 src/LICENSE-MIT src/LICENSE-APACHE src/licenses/rust-crates.txt $s/shared/licenses/
         mkdir -p $s/shared/web
         cp -R /w/web/. $s/shared/web/
         find $s/shared/web -type d -exec chmod 755 {} + && find $s/shared/web -type f -exec chmod 644 {} +
