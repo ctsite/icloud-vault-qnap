@@ -54,12 +54,12 @@ pub fn authorized(d: &Docker, header: &str) -> Result<(), ProtoError> {
 /// The protocol's view of a job.
 pub fn view(store: &Store, jf: &JobFile) -> Value {
     let j = &jf.job;
-    let running_step = j.steps.iter().find(|s| s.status == "running").map(|s| s.key.as_str());
+    // Until the image is there and the service has said `proceed`, the upgrade is being prepared.
+    let done = |key: &str| j.steps.iter().any(|s| s.key == key && s.status == "done");
+    let prepared = done("download") && (done("prepare") || !j.steps.iter().any(|s| s.key == "prepare"));
     let state = match j.status.as_str() {
         "waiting" => "ready",
-        "running" if running_step.is_none_or(|s| s == "download") && jf.protocol.step.as_deref().is_none_or(|s| s == "download") => {
-            "preparing"
-        }
+        "running" if !prepared => "preparing",
         "running" => "running",
         other => other,
     };
@@ -198,4 +198,56 @@ pub fn cancel(store: &Store, id: &str) -> Result<(u16, Value), ProtoError> {
 pub fn job(store: &Store, id: &str) -> Result<(u16, Value), ProtoError> {
     let jf = jobs::load_checked(store, id).filter(|j| j.job.origin == "service").ok_or_else(|| err(404, "not_found"))?;
     Ok((200, view(store, &jf)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::jobs::{Job, Protocol, steps_of};
+    use crate::store::tests::temp_store;
+
+    fn job(status: &str, done: &[&str]) -> JobFile {
+        let mut steps = steps_of("upgrade", "service");
+        for s in steps.iter_mut() {
+            if done.contains(&s.key.as_str()) {
+                s.status = "done".into();
+            }
+        }
+        JobFile {
+            job: Job {
+                id: "u1".into(),
+                kind: "upgrade".into(),
+                status: status.into(),
+                origin: "service".into(),
+                from: Some("0.1.0".into()),
+                to: Some("0.1.5".into()),
+                plan: None,
+                steps,
+                failure: None,
+                result: None,
+                started_at: crate::util::now_rfc3339(),
+                finished_at: None,
+            },
+            params: Value::Null,
+            protocol: Protocol::default(),
+        }
+    }
+
+    #[test]
+    fn states_follow_the_job() {
+        let s = temp_store("proto");
+        let state = |status: &str, done: &[&str]| view(&s, &job(status, done))["state"].as_str().unwrap().to_string();
+        assert_eq!(state("running", &[]), "preparing");
+        assert_eq!(state("running", &["download"]), "preparing", "between the download and waiting");
+        assert_eq!(state("waiting", &["download"]), "ready");
+        assert_eq!(state("waiting", &["download", "prepare"]), "ready");
+        assert_eq!(state("running", &["download", "prepare"]), "running");
+        assert_eq!(state("rolled_back", &["download", "prepare"]), "rolled_back");
+        let mut j = job("failed", &[]);
+        j.job.failure = Some(crate::jobs::Failure::new("disk_full"));
+        assert_eq!(view(&s, &j)["failure"]["reason"], "download_failed");
+        j.job.failure = Some(crate::jobs::Failure::new("docker_error"));
+        assert_eq!(view(&s, &j)["failure"]["reason"], "unknown");
+        let _ = std::fs::remove_dir_all(&s.root);
+    }
 }

@@ -685,8 +685,9 @@ fn upgrade(ctx: &mut Ctx, d: &Docker) -> Fin {
             std::thread::sleep(Duration::from_millis(200));
         }
         ctx.log(msg!("Vault for iCloud is ready; replacing the container"));
-        ctx.set_status("running");
+        // The step first: a reader never sees the job running with the preparation still open.
         ctx.step("prepare", "done");
+        ctx.set_status("running");
     }
 
     let old = match managed(d, NAME) {
