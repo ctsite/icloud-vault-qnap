@@ -683,6 +683,7 @@ Every Msg key the manager sends, by where it appears. Placeholders as listed.
 - `The same folder is chosen twice`
 - `A chosen folder can't be inside another chosen folder`
 - `This folder already holds Vault for iCloud data (version {version}); the new container continues with it`
+- `This folder already holds Vault for iCloud data; the new container continues with it`
 - `This folder is not empty; Vault for iCloud adds its own files next to what is there`
 - `The run-as user can't write to this folder yet; the install gives it to that user`
 - `A folder with this name already exists`

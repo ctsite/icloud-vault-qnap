@@ -36,6 +36,7 @@ export const errorMessages = [
   msg(
     'This folder already holds Vault for iCloud data (version {version}); the new container continues with it',
   ),
+  msg('This folder already holds Vault for iCloud data; the new container continues with it'),
   msg('This folder is not empty; Vault for iCloud adds its own files next to what is there'),
   msg("The run-as user can't write to this folder yet; the install gives it to that user"),
   msg('A folder with this name already exists'),

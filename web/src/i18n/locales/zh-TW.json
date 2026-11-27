@@ -318,6 +318,7 @@
   "These are the settings of the install that didn't finish. Change what the error was about, then create the container again.": "這些是沒有完成的安裝所用的設定。修改出錯的地方後，再建立一次容器。",
   "This NAS user no longer exists": "這個 NAS 使用者已經不存在",
   "This folder already holds Vault for iCloud data (version {version}); the new container continues with it": "這個資料夾裡已經有 Vault for iCloud 的資料（版本{version}），新的容器會接著使用",
+  "This folder already holds Vault for iCloud data; the new container continues with it": "這個資料夾裡已經有 Vault for iCloud 的資料，新的容器會接著使用",
   "This folder does not exist, and neither does the folder above it": "這個資料夾不存在，上一層資料夾也不存在",
   "This folder is not empty; Vault for iCloud adds its own files next to what is there": "這個資料夾不是空的，Vault for iCloud 會把自己的檔案放在原有檔案旁邊",
   "This management page itself (QPKG)": "這個管理頁本身（QPKG）",

@@ -1,0 +1,781 @@
+//! What the background worker does for each kind of job (docs/api.md, "Job" and "Upgrades").
+//!
+//! The one primitive behind `apply` and `upgrade` is recreate with rollback: the old container is stopped, set to
+//! restart `no` (so it never starts at boot and fights for the port) and renamed `icloud-vault-previous`; the new one
+//! is created and started under the name and must pass its health check. When it does not, the new one is removed,
+//! the database copy is put back if the new version changed the database's structure, and the old container gets its
+//! name and restart policy back and is started again.
+
+use crate::config::{self, Config, Make, NAME, PREVIOUS_NAME, STOP_TIMEOUT};
+use crate::docker::{Docker, PullProgress};
+use crate::jobs::{self, Ctx, Failure, Step};
+use crate::msg::Msg;
+use crate::service::{self, managed};
+use crate::store::Store;
+use crate::{dbfile, folders, sys, util};
+use serde_json::{Value, json};
+use std::time::{Duration, Instant};
+
+/// How long a new container may take to pass its health check (page upgrades, installs, settings).
+const HEALTH_LIMIT: u64 = 120;
+
+fn health_limit() -> u64 {
+    util::test_number("ICVQ_TEST_HEALTH_LIMIT", HEALTH_LIMIT)
+}
+
+/// The pause between two looks at a container.
+fn tick() -> Duration {
+    Duration::from_millis(util::test_number("ICVQ_TEST_TICK_MS", 1000))
+}
+
+/// How a job ended.
+pub struct Fin {
+    pub status: &'static str,
+    pub result: Option<Value>,
+    pub failure: Option<Failure>,
+}
+
+fn ok(result: Value) -> Fin {
+    Fin { status: "succeeded", result: Some(result), failure: None }
+}
+
+fn failed(f: Failure) -> Fin {
+    Fin { status: "failed", result: None, failure: Some(f) }
+}
+
+fn docker_failure(e: &str) -> Failure {
+    Failure::new("docker_error").with_detail(msg!("Docker reported an error: {error}", error = e))
+}
+
+/// The worker's entry: `job-run <id>`.
+pub fn worker(id: &str) -> i32 {
+    let store = Store::open();
+    let Some(file) = jobs::load(&store, id) else {
+        eprintln!("icloud-vault-manager: no job {id}");
+        return 1;
+    };
+    let Some(_lock) = jobs::worker_lock(&store) else {
+        eprintln!("icloud-vault-manager: the job {id} does not hold the lock");
+        return 1;
+    };
+    if jobs::is_final(&file.job.status) {
+        return 0;
+    }
+    let d = Docker::from_env();
+    let mut ctx = Ctx::new(&store, file);
+    let kind = ctx.file.job.kind.clone();
+    let fin = match kind.as_str() {
+        "install" => install(&mut ctx, &d),
+        "apply" => apply(&mut ctx, &d),
+        "upgrade" => upgrade(&mut ctx, &d),
+        "package_upgrade" => crate::package::run(&mut ctx),
+        "start" | "stop" | "restart" => simple(&mut ctx, &d, &kind),
+        "remove" => remove(&mut ctx, &d),
+        _ => failed(Failure::new("unknown")),
+    };
+    // A package upgrade that handed over to the new package ends there.
+    if fin.status == "handed_over" {
+        return 0;
+    }
+    ctx.finish(fin.status, fin.result, fin.failure);
+    0
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Pieces
+
+/// Pulls an image as step `step` (with progress in bytes); `Err` with the failure when it does not come.
+fn pull(ctx: &mut Ctx, d: &Docker, step: &str, repository: &str, reference: &str) -> Result<(), Failure> {
+    let image = service::reference_string(repository, reference);
+    ctx.step(step, "running");
+    ctx.protocol_step("download");
+    ctx.log(msg!("Downloading {image}", image = &image));
+    let started = Instant::now();
+    let mut p = PullProgress::default();
+    let result = d.pull(repository, reference, |m| {
+        p.feed(m);
+        let (done, total) = p.bytes();
+        ctx.file.protocol.done_bytes = done;
+        ctx.file.protocol.total_bytes = total;
+        let detail = (total > 0).then(|| msg!("{doneBytes} of {totalBytes}", doneBytes = done, totalBytes = total));
+        ctx.progress(step, p.percent(), detail, false);
+    });
+    match result {
+        Ok(()) => {
+            let (_, total) = p.bytes();
+            let size = if total > 0 { total } else { d.inspect_image(&image).ok().flatten().and_then(|i| i["Size"].as_u64()).unwrap_or(0) };
+            ctx.file.protocol.done_bytes = size;
+            ctx.file.protocol.total_bytes = size;
+            ctx.log(msg!("Downloaded {sizeBytes}", sizeBytes = size));
+            ctx.detail(step, Some(msg!("{sizeBytes}, {seconds} seconds", sizeBytes = size, seconds = started.elapsed().as_secs())));
+            ctx.step(step, "done");
+            Ok(())
+        }
+        Err(e) => {
+            let text = e.detail();
+            ctx.log(msg!("Could not download: {error}", error = &text));
+            ctx.step(step, "failed");
+            if text.contains("no space left") {
+                let root = d.info().ok().and_then(|i| i["DockerRootDir"].as_str().map(str::to_string)).unwrap_or_else(|| "/".into());
+                let mut f = Failure::new("disk_full");
+                f.free_bytes = sys::free_bytes(&sys::host(&root));
+                return Err(f);
+            }
+            if matches!(e, crate::docker::DockerError::Unavailable(_)) {
+                return Err(docker_failure(&text));
+            }
+            Err(Failure::new("download_failed"))
+        }
+    }
+}
+
+/// How a started container did.
+enum Health {
+    Passed(u64),
+    TimedOut(u64),
+    OutOfMemory,
+    Exited(i64),
+    Gone(String),
+}
+
+/// Waits up to `limit` seconds for container `id` to pass its health check, with the progress on step `step`.
+fn wait_healthy(ctx: &mut Ctx, d: &Docker, id: &str, limit: u64, step: &str) -> Health {
+    let started = Instant::now();
+    let mut restarts: Option<i64> = None;
+    loop {
+        let i = match d.inspect(id) {
+            Ok(Some(i)) => i,
+            Ok(None) => return Health::Gone("the container is gone".into()),
+            Err(e) => return Health::Gone(e.detail()),
+        };
+        let st = &i["State"];
+        let count = i["RestartCount"].as_i64().unwrap_or(0);
+        let first = *restarts.get_or_insert(count);
+        if st["OOMKilled"].as_bool() == Some(true) {
+            return Health::OutOfMemory;
+        }
+        // Docker started it again after it stopped (its restart policy), or it stopped.
+        let stopped = st["Running"].as_bool() != Some(true) && matches!(st["Status"].as_str(), Some("exited" | "dead"));
+        if count > first || st["Restarting"].as_bool() == Some(true) || stopped {
+            return Health::Exited(st["ExitCode"].as_i64().unwrap_or(0));
+        }
+        let secs = started.elapsed().as_secs();
+        match st["Health"]["Status"].as_str() {
+            Some("healthy") => return Health::Passed(secs),
+            // An image without a health check: running for ten seconds is the best there is.
+            None if st["Running"].as_bool() == Some(true) && secs >= 10 => return Health::Passed(secs),
+            _ => {}
+        }
+        if started.elapsed() >= Duration::from_secs(limit) {
+            return Health::TimedOut(limit);
+        }
+        let pct = ((secs * 100) / limit.max(1)).min(99) as u8;
+        ctx.progress(
+            step,
+            Some(pct),
+            Some(msg!("Waiting for the health check, {seconds} / {limit} seconds", seconds = secs, limit = limit)),
+            false,
+        );
+        std::thread::sleep(tick());
+    }
+}
+
+/// The last lines a container wrote, as the log's raw entries.
+fn last_output(ctx: &mut Ctx, d: &Docker, id: &str, heading: Msg) {
+    let bytes = d.logs(id, Some(20), 1 << 20).unwrap_or_default();
+    let lines: Vec<String> = String::from_utf8_lossy(&bytes)
+        .lines()
+        .map(|l| service::parse_line(l)["text"].as_str().unwrap_or("").to_string())
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    if !lines.is_empty() {
+        ctx.log(heading);
+        ctx.raw(&lines.join("\n"));
+    }
+}
+
+/// The failure of a health check that did not pass, logged.
+fn health_failure(ctx: &mut Ctx, d: &Docker, id: &str, h: Health, new: bool) -> Failure {
+    match h {
+        Health::Passed(_) => Failure::new("unknown"),
+        Health::TimedOut(s) => {
+            ctx.log(msg!("Did not pass the health check within {seconds} seconds", seconds = s));
+            last_output(ctx, d, id, if new { msg!("Last output of the new container:") } else { msg!("Last output of the container:") });
+            Failure { seconds: Some(s), ..Failure::new("health_timeout") }
+        }
+        Health::OutOfMemory => {
+            ctx.log(msg!("The new container stopped: out of memory"));
+            last_output(ctx, d, id, msg!("Last output of the new container:"));
+            Failure { free_bytes: sys::available_memory(), ..Failure::new("out_of_memory") }
+        }
+        Health::Exited(code) => {
+            if new {
+                ctx.log(msg!("The new container stopped with exit code {exitCode}", exitCode = code));
+                last_output(ctx, d, id, msg!("Last output of the new container:"));
+            } else {
+                ctx.log(msg!("The container stopped with exit code {exitCode}", exitCode = code));
+                last_output(ctx, d, id, msg!("Last output of the container:"));
+            }
+            Failure { exit_code: Some(code), ..Failure::new("exited") }
+        }
+        Health::Gone(e) => docker_failure(&e),
+    }
+}
+
+/// What makes the next container: the secret and limits of the one it replaces.
+fn token_of(old: Option<&Value>) -> Result<String, Failure> {
+    if let Some(t) = old.and_then(|i| config::env_of(i, "ICV_QPKG_TOKEN")).filter(|t| t.len() >= 32) {
+        return Ok(t);
+    }
+    config::new_token()
+        .map_err(|e| Failure::new("unknown").with_detail(msg!("Something went wrong on the NAS: {error}", error = e.to_string())))
+}
+
+/// Creates and starts a container; `Err` with the failure (a port in use is told apart).
+fn create_and_start(d: &Docker, body: &Value) -> Result<String, Failure> {
+    let classify = |e: String| {
+        if e.contains("port is already allocated") || e.contains("address already in use") {
+            Failure::new("port_in_use").with_detail(msg!("Docker reported an error: {error}", error = &e))
+        } else {
+            docker_failure(&e)
+        }
+    };
+    let id = d.create(NAME, body).map_err(|e| classify(e.detail()))?;
+    if let Err(e) = d.start(&id) {
+        let _ = d.remove(&id);
+        return Err(classify(e.detail()));
+    }
+    Ok(id)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// install
+
+fn install(ctx: &mut Ctx, d: &Docker) -> Fin {
+    let Ok(config) = serde_json::from_value::<Config>(ctx.file.params["config"].clone()) else { return failed(Failure::new("unknown")) };
+    let (repo, reference) = service::default_reference();
+    let version = ctx.file.params["version"].as_str().unwrap_or(service::DEFAULT_IMAGE).to_string();
+    let fail = |ctx: &mut Ctx, f: Failure| {
+        service::set_previous(ctx.store, &config, "failed");
+        failed(f)
+    };
+
+    ctx.step("folders", "running");
+    ctx.log(msg!("Installing Vault for iCloud {version}", version = &version));
+    match folders::prepare(&config) {
+        Ok(created) => {
+            for p in &created {
+                ctx.log(msg!("Created the folder {path}", path = p));
+            }
+            let detail =
+                if created.is_empty() { msg!("Folders are ready") } else { msg!("Created {count} folders", count = created.len()) };
+            ctx.detail("folders", Some(detail));
+            ctx.step("folders", "done");
+        }
+        Err((path, e)) => {
+            let error = format!("{path}: {e}");
+            ctx.log(msg!("Something went wrong on the NAS: {error}", error = &error));
+            ctx.step("folders", "failed");
+            return fail(
+                ctx,
+                Failure::new("folder_unwritable").with_detail(msg!("Something went wrong on the NAS: {error}", error = &error)),
+            );
+        }
+    }
+
+    if let Err(f) = pull(ctx, d, "download", &repo, &reference) {
+        return fail(ctx, f);
+    }
+
+    ctx.step("create", "running");
+    let token = match token_of(None) {
+        Ok(t) => t,
+        Err(f) => return fail(ctx, f),
+    };
+    let url = config::manager_url(ctx.store, d);
+    let image = service::reference_string(&repo, &reference);
+    let body = config::create_body(&Make { config: &config, image: &image, token: &token, manager_url: &url, limits: None });
+    let id = match create_and_start(d, &body) {
+        Ok(id) => id,
+        Err(f) => {
+            if let Some(m) = &f.detail {
+                ctx.log((**m).clone());
+            }
+            ctx.step("create", "failed");
+            return fail(ctx, f);
+        }
+    };
+    ctx.log(msg!("Created the container {name}", name = NAME));
+    ctx.step("create", "done");
+
+    ctx.step("verify", "running");
+    ctx.log(msg!("Started the container; waiting for its health check"));
+    match wait_healthy(ctx, d, &id, health_limit(), "verify") {
+        Health::Passed(s) => {
+            ctx.log(msg!("Passed the health check"));
+            ctx.detail("verify", Some(msg!("Passed the health check in {seconds} seconds", seconds = s)));
+            ctx.step("verify", "done");
+            ctx.log(msg!("Done"));
+            store_clean_previous(ctx.store);
+            ok(json!({ "version": version }))
+        }
+        h => {
+            let timed_out = matches!(h, Health::TimedOut(_));
+            let f = health_failure(ctx, d, &id, h, false);
+            if timed_out {
+                ctx.detail(
+                    "verify",
+                    Some(msg!("Did not pass the health check within {seconds} seconds", seconds = f.seconds.unwrap_or(0))),
+                );
+            }
+            ctx.step("verify", "failed");
+            // A failed install removes the container it made; the image and the folders stay.
+            let _ = d.remove(&id);
+            fail(ctx, f)
+        }
+    }
+}
+
+fn store_clean_previous(store: &Store) {
+    store.remove("previous");
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Recreate with rollback (apply, upgrade)
+
+/// The container being replaced, as it was.
+struct Saved {
+    id: String,
+    restart: String,
+    running: bool,
+    renamed: bool,
+}
+
+/// The old container as it was, to put it back.
+fn saved_of(old: &Value) -> Saved {
+    Saved {
+        id: old["Id"].as_str().unwrap_or("").to_string(),
+        restart: old["HostConfig"]["RestartPolicy"]["Name"].as_str().filter(|s| !s.is_empty()).unwrap_or("unless-stopped").to_string(),
+        running: old["State"]["Running"].as_bool() == Some(true),
+        renamed: false,
+    }
+}
+
+/// Stops the old container, sets its restart policy to `no` and renames it `icloud-vault-previous`.
+fn set_aside(ctx: &mut Ctx, d: &Docker, saved: &mut Saved) -> Result<(), Failure> {
+    ctx.protocol_step("stop");
+    let grace = ctx.file.params["stopTimeoutSeconds"].as_u64().map(|s| s as u32).unwrap_or(STOP_TIMEOUT);
+    if saved.running {
+        d.stop(&saved.id, grace).map_err(|e| docker_failure(&e.detail()))?;
+    }
+    d.set_restart(&saved.id, "no").map_err(|e| docker_failure(&e.detail()))?;
+    if let Ok(Some(stale)) = d.find(PREVIOUS_NAME)
+        && stale.id != saved.id
+    {
+        let _ = d.remove(&stale.id);
+    }
+    d.rename(&saved.id, PREVIOUS_NAME).map_err(|e| docker_failure(&e.detail()))?;
+    saved.renamed = true;
+    ctx.log(msg!("Stopped the old container and kept it as {name}", name = PREVIOUS_NAME));
+    Ok(())
+}
+
+/// Puts the old container back: its name, its restart policy, running. Returns whether it passed its health check.
+fn put_back(ctx: &mut Ctx, d: &Docker, saved: &Saved, step: &str) -> Result<u64, Failure> {
+    if saved.renamed
+        && let Err(e) = d.rename(&saved.id, NAME)
+    {
+        ctx.raw(&e.detail());
+        return Err(docker_failure(&e.detail()));
+    }
+    let _ = d.set_restart(&saved.id, &saved.restart);
+    if !saved.running {
+        return Ok(0);
+    }
+    if let Err(e) = d.start(&saved.id) {
+        ctx.raw(&e.detail());
+        return Err(docker_failure(&e.detail()));
+    }
+    ctx.file.protocol.step = Some("rollback".into());
+    match wait_healthy(ctx, d, &saved.id, health_limit(), step) {
+        Health::Passed(s) => {
+            ctx.file.protocol.restarted_at = Some(util::now_rfc3339());
+            Ok(s)
+        }
+        h => Err(health_failure(ctx, d, &saved.id, h, false)),
+    }
+}
+
+/// What kind of replace this is.
+struct Replace<'a> {
+    /// `apply` or `upgrade`.
+    kind: &'a str,
+    config: Config,
+    image: String,
+    to: String,
+    from: String,
+    /// A page upgrade copies the database itself; the service's upgrade has its own copy (`request.json`).
+    copy_db: bool,
+}
+
+/// The rollback step that replaces the steps that will not run.
+fn rollback_step(r: &Replace) -> Step {
+    let label = if r.kind == "upgrade" {
+        msg!("Switch back to {version}", version = &r.from)
+    } else {
+        msg!("Switch back to the previous settings")
+    };
+    Step { key: "rollback".into(), label, status: "running".into(), detail: None, progress: None }
+}
+
+/// Recreates the container from `r`; the steps are `create`, `verify`, `cleanup` (and `stop` for apply).
+fn replace(ctx: &mut Ctx, d: &Docker, old: Value, r: Replace) -> Fin {
+    let create_step = "create";
+    let stopped_at = Instant::now();
+    // Stop and set aside.
+    let first = if r.kind == "apply" { "stop" } else { "create" };
+    ctx.step(first, "running");
+    let mut saved = saved_of(&old);
+    if let Err(f) = set_aside(ctx, d, &mut saved) {
+        ctx.step(first, "failed");
+        let _ = put_back(ctx, d, &saved, first);
+        return failed(f);
+    }
+    if r.kind == "apply" {
+        ctx.step("stop", "done");
+        ctx.step("create", "running");
+    } else {
+        ctx.detail("create", Some(msg!("Keeps the folders, port and run-as user")));
+    }
+
+    // The database copy.
+    let data = sys::host(&r.config.folders.data);
+    let backup = if r.copy_db {
+        match dbfile::back_up(&data, &r.from) {
+            Ok(Some((name, schema))) => {
+                ctx.log(msg!("Copied the database to {fileName}", fileName = &name));
+                Some((name, schema))
+            }
+            Ok(None) => None,
+            Err(e) => {
+                ctx.raw(&e.to_string());
+                ctx.step(create_step, "failed");
+                return roll_back(ctx, d, &r, &saved, None, None, Failure::new("unknown"));
+            }
+        }
+    } else {
+        service_backup(&data, &ctx.file.job.id)
+    };
+
+    // The new container.
+    if r.kind == "apply"
+        && let Err((path, e)) = folders::prepare(&r.config)
+    {
+        let error = format!("{path}: {e}");
+        ctx.log(msg!("Something went wrong on the NAS: {error}", error = &error));
+        ctx.step(create_step, "failed");
+        let f = Failure::new("folder_unwritable").with_detail(msg!("Something went wrong on the NAS: {error}", error = &error));
+        return roll_back(ctx, d, &r, &saved, None, backup, f);
+    }
+    ctx.protocol_step("start");
+    let token = match token_of(Some(&old)) {
+        Ok(t) => t,
+        Err(f) => return roll_back(ctx, d, &r, &saved, None, backup, f),
+    };
+    let url = config::manager_url(ctx.store, d);
+    let body = config::create_body(&Make {
+        config: &r.config,
+        image: &r.image,
+        token: &token,
+        manager_url: &url,
+        limits: Some(&old["HostConfig"]),
+    });
+    let id = match create_and_start(d, &body) {
+        Ok(id) => id,
+        Err(f) => {
+            if let Some(m) = &f.detail {
+                ctx.log((**m).clone());
+            }
+            ctx.step(create_step, "failed");
+            return roll_back(ctx, d, &r, &saved, None, backup, f);
+        }
+    };
+    if r.kind == "upgrade" {
+        ctx.log(msg!("Created the new container with the same settings ({version})", version = &r.to));
+    } else {
+        ctx.log(msg!("Created the container {name}", name = NAME));
+    }
+    ctx.step(create_step, "done");
+
+    // Make sure it works.
+    ctx.step("verify", "running");
+    ctx.protocol_step("verify");
+    ctx.log(msg!("Started the new container; waiting for its health check"));
+    let limit = ctx.file.params["healthTimeoutSeconds"].as_u64().unwrap_or_else(health_limit);
+    match wait_healthy(ctx, d, &id, limit, "verify") {
+        Health::Passed(s) => {
+            ctx.log(msg!("Passed the health check"));
+            ctx.detail("verify", Some(msg!("Passed the health check in {seconds} seconds", seconds = s)));
+            ctx.step("verify", "done");
+        }
+        h => {
+            let timed_out = matches!(h, Health::TimedOut(_));
+            let f = health_failure(ctx, d, &id, h, true);
+            if timed_out {
+                ctx.detail(
+                    "verify",
+                    Some(msg!("Did not pass the health check within {seconds} seconds", seconds = f.seconds.unwrap_or(0))),
+                );
+            }
+            ctx.step("verify", "failed");
+            return roll_back(ctx, d, &r, &saved, Some(&id), backup, f);
+        }
+    }
+    let restarted = util::now_rfc3339();
+    ctx.file.protocol.restarted_at = Some(restarted.clone());
+    let downtime = stopped_at.elapsed().as_secs();
+
+    // The old one goes.
+    ctx.step("cleanup", "running");
+    let _ = d.remove(&saved.id);
+    ctx.log(msg!("Removed the old container {name}", name = PREVIOUS_NAME));
+    ctx.step("cleanup", "done");
+    ctx.log(msg!("Done"));
+    if r.kind == "upgrade" {
+        ok(json!({ "version": r.to, "restartedAt": restarted, "downtimeSeconds": downtime }))
+    } else {
+        let before = config::config_of(&old);
+        let changed = before.map(|b| b.changes(&r.config)).unwrap_or_else(|| vec!["folders", "port", "user"]);
+        ok(json!({ "changed": changed }))
+    }
+}
+
+/// The copy the service made before an upgrade it asked for (`upgrades/<id>/request.json`).
+fn service_backup(data: &std::path::Path, id: &str) -> Option<(String, i64)> {
+    let req = dbfile::read_request(data, id)?;
+    let name = req["backup"]["fileName"].as_str()?.to_string();
+    let schema = req["backup"]["schemaVersion"].as_i64()?;
+    dbfile::valid_backup_name(&name).then_some((name, schema))
+}
+
+/// After a failure past `set_aside`: removes the new container, puts the database copy back when needed, and the old
+/// container under its name.
+fn roll_back(
+    ctx: &mut Ctx,
+    d: &Docker,
+    r: &Replace,
+    saved: &Saved,
+    new_id: Option<&str>,
+    backup: Option<(String, i64)>,
+    mut f: Failure,
+) -> Fin {
+    let step = rollback_step(r);
+    let next = ctx.file.job.steps.iter().position(|s| s.status == "pending").map(|i| ctx.file.job.steps[i].key.clone());
+    match next {
+        Some(k) => ctx.replace_rest(&k, step),
+        None => {
+            ctx.file.job.steps.push(step);
+            ctx.save();
+        }
+    }
+    ctx.protocol_step("rollback");
+    if let Some(id) = new_id {
+        let _ = d.remove(id);
+    } else if let Ok(Some(stray)) = d.find(NAME)
+        && stray.id != saved.id
+    {
+        let _ = d.remove(&stray.id);
+    }
+    ctx.log(msg!("Removed the new container and gave {name} its name back", name = PREVIOUS_NAME));
+    if let Some((name, schema)) = &backup {
+        let data = sys::host(&r.config.folders.data);
+        match dbfile::restore_if_changed(&data, name, *schema, &r.to) {
+            Ok(true) => ctx.log(msg!("Put the database copy back")),
+            Ok(false) => {}
+            Err(e) => ctx.raw(&e.to_string()),
+        }
+    }
+    if r.kind == "upgrade" {
+        f.previous = Some(r.from.clone());
+    }
+    match put_back(ctx, d, saved, "rollback") {
+        Ok(_) => {
+            if r.kind == "upgrade" {
+                ctx.log(msg!("{version} passed its health check; switched back", version = &r.from));
+                ctx.detail("rollback", Some(msg!("The previous container is back and passed its health check")));
+            } else {
+                ctx.log(msg!("The previous settings passed the health check; switched back"));
+                ctx.detail("rollback", Some(msg!("The previous settings are back")));
+            }
+            ctx.step("rollback", "done");
+            Fin { status: "rolled_back", result: None, failure: Some(f) }
+        }
+        Err(_) => {
+            ctx.step("rollback", "failed");
+            failed(f)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// apply
+
+fn apply(ctx: &mut Ctx, d: &Docker) -> Fin {
+    let Ok(config) = serde_json::from_value::<Config>(ctx.file.params["config"].clone()) else { return failed(Failure::new("unknown")) };
+    let old = match managed(d, NAME) {
+        Ok(Some(i)) => i,
+        Ok(None) => return failed(Failure::new("unknown")),
+        Err(e) => return failed(docker_failure(&e.detail())),
+    };
+    ctx.log(msg!("Applying the new settings"));
+    let image = old["Config"]["Image"].as_str().unwrap_or("").to_string();
+    let version = service::version_of(&old);
+    let r = Replace { kind: "apply", config, image, to: version.clone(), from: version, copy_db: false };
+    replace(ctx, d, old, r)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// upgrade
+
+fn upgrade(ctx: &mut Ctx, d: &Docker) -> Fin {
+    let origin = ctx.file.job.origin.clone();
+    let from = ctx.file.job.from.clone().unwrap_or_default();
+    let to = ctx.file.job.to.clone().unwrap_or_default();
+    let image = ctx.file.params["image"].as_str().unwrap_or("").to_string();
+    let Some((repo, digest)) = service::allowed_image(&image) else { return failed(Failure::new("unknown")) };
+    if ctx.file.job.plan.as_ref().is_some_and(|p| p.step == 2) {
+        ctx.log(msg!("Starting step 2: upgrading the service to {version}", version = &to));
+    }
+    if origin == "service" {
+        ctx.log(msg!("Vault for iCloud asked to upgrade to {to}", to = &to));
+    } else {
+        ctx.log(msg!("Upgrading the service: {from} → {to}", from = &from, to = &to));
+    }
+    if let Err(f) = pull(ctx, d, "download", &repo, &digest) {
+        let f = if f.reason == "disk_full" || f.reason == "docker_error" { f } else { Failure::new("download_failed") };
+        return failed(f);
+    }
+
+    if origin == "service" {
+        ctx.step("prepare", "running");
+        ctx.detail("prepare", Some(msg!("Pausing syncs and backing up the database")));
+        ctx.log(msg!("Waiting for Vault for iCloud to pause its syncs and back up its database"));
+        ctx.file.protocol.step = None;
+        ctx.set_status("waiting");
+        // The service gives up after 30 minutes on its own; this waits a little longer for its cancel.
+        let limit = Duration::from_secs(util::test_number("ICVQ_TEST_WAIT_LIMIT", 45 * 60));
+        let started = Instant::now();
+        loop {
+            if ctx.marked("cancel") {
+                ctx.log(msg!("Vault for iCloud cancelled the upgrade"));
+                ctx.step("prepare", "done");
+                return Fin { status: "cancelled", result: None, failure: None };
+            }
+            if ctx.marked("proceed") {
+                break;
+            }
+            if started.elapsed() >= limit {
+                ctx.step("prepare", "failed");
+                return failed(Failure::new("unknown"));
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        ctx.log(msg!("Vault for iCloud is ready; replacing the container"));
+        ctx.set_status("running");
+        ctx.step("prepare", "done");
+    }
+
+    let old = match managed(d, NAME) {
+        Ok(Some(i)) => i,
+        Ok(None) => return failed(Failure::new("unknown")),
+        Err(e) => return failed(docker_failure(&e.detail())),
+    };
+    let Some(config) = config::config_of(&old) else { return failed(Failure::new("unknown")) };
+    let r = Replace { kind: "upgrade", config, image: format!("{repo}@{digest}"), to, from, copy_db: origin != "service" };
+    replace(ctx, d, old, r)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// start, stop, restart, remove
+
+/// After a start: the container must keep running for a few seconds.
+fn stays_up(d: &Docker, id: &str) -> Option<i64> {
+    let checks = util::test_number("ICVQ_TEST_STAYS_UP", 5);
+    for _ in 0..checks {
+        std::thread::sleep(tick());
+        let i = d.inspect(id).ok().flatten()?;
+        if i["State"]["Running"].as_bool() != Some(true) {
+            return Some(i["State"]["ExitCode"].as_i64().unwrap_or(0));
+        }
+    }
+    None
+}
+
+fn simple(ctx: &mut Ctx, d: &Docker, kind: &str) -> Fin {
+    let i = match managed(d, NAME) {
+        Ok(Some(i)) => i,
+        Ok(None) => return failed(Failure::new("unknown")),
+        Err(e) => return failed(docker_failure(&e.detail())),
+    };
+    let id = i["Id"].as_str().unwrap_or("").to_string();
+    ctx.step(kind, "running");
+    let r = match kind {
+        "start" => d.start(&id),
+        "stop" => d.stop(&id, STOP_TIMEOUT),
+        _ => d.restart(&id, STOP_TIMEOUT),
+    };
+    if let Err(e) = r {
+        ctx.log(msg!("Docker reported an error: {error}", error = e.detail()));
+        ctx.step(kind, "failed");
+        return failed(docker_failure(&e.detail()));
+    }
+    if kind != "stop"
+        && let Some(code) = stays_up(d, &id)
+    {
+        ctx.log(msg!("The container stopped with exit code {exitCode}", exitCode = code));
+        last_output(ctx, d, &id, msg!("Last output of the container:"));
+        ctx.step(kind, "failed");
+        return failed(Failure { exit_code: Some(code), ..Failure::new("exited") });
+    }
+    ctx.log(match kind {
+        "start" => msg!("Started the container"),
+        "stop" => msg!("Stopped the container"),
+        _ => msg!("Restarted the container"),
+    });
+    ctx.step(kind, "done");
+    ok(json!({}))
+}
+
+fn remove(ctx: &mut Ctx, d: &Docker) -> Fin {
+    let i = match managed(d, NAME) {
+        Ok(Some(i)) => i,
+        Ok(None) => return failed(Failure::new("unknown")),
+        Err(e) => return failed(docker_failure(&e.detail())),
+    };
+    let id = i["Id"].as_str().unwrap_or("").to_string();
+    ctx.step("stop", "running");
+    if i["State"]["Running"].as_bool() == Some(true)
+        && let Err(e) = d.stop(&id, STOP_TIMEOUT)
+    {
+        ctx.log(msg!("Docker reported an error: {error}", error = e.detail()));
+        ctx.step("stop", "failed");
+        return failed(docker_failure(&e.detail()));
+    }
+    ctx.log(msg!("Stopped the container"));
+    ctx.step("stop", "done");
+    ctx.step("remove", "running");
+    if let Err(e) = d.remove(&id) {
+        ctx.log(msg!("Docker reported an error: {error}", error = e.detail()));
+        ctx.step("remove", "failed");
+        return failed(docker_failure(&e.detail()));
+    }
+    if let Ok(Some(prev)) = managed(d, PREVIOUS_NAME) {
+        let _ = d.remove(prev["Id"].as_str().unwrap_or(""));
+    }
+    if let Some(c) = config::config_of(&i) {
+        service::set_previous(ctx.store, &c, "removed");
+    }
+    ctx.log(msg!("Removed the container {name}; the folders were kept", name = NAME));
+    ctx.step("remove", "done");
+    ok(json!({ "keptFolders": true }))
+}
