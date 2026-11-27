@@ -7,3 +7,5 @@ web/dist-e2e/
 web/test-results/
 web/playwright-report/
 web/coverage/
+# scripts/build-qpkg.sh
+/build/

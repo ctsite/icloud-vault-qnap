@@ -1,0 +1,26 @@
+######################################################################
+# The package routines of Vault for iCloud for QNAP (QDK's
+# template/package_routines lists every hook). qinstall.sh sources this file
+# with SYS_QPKG_DIR set.
+######################################################################
+
+# Before App Center removes the package: the page goes off QTS's web server and
+# the icons go. The container, the one an upgrade keeps aside and every folder
+# they use stay exactly as they are; the manager's own data (data/: jobs, the
+# last update check) goes with the package folder. A package installed again
+# finds the container by its labels and manages it again.
+PKG_PRE_REMOVE="{
+    QPKG_ROOT=\$(/sbin/getcfg IcloudVault Install_Path -f /etc/config/qpkg.conf)
+    if [ -n \"\$QPKG_ROOT\" ] && [ -f \"\$QPKG_ROOT/IcloudVault.sh\" ]; then
+        /bin/sh \"\$QPKG_ROOT/IcloudVault.sh\" remove
+    fi
+}"
+
+pkg_post_install(){
+    # data/ is not part of the package: made on the first install, kept on
+    # upgrades. Only root may read it (job files, the session cache).
+    $CMD_MKDIR -p "$SYS_QPKG_DIR/data"
+    $CMD_CHMOD 700 "$SYS_QPKG_DIR/data"
+    $CMD_CHOWN 0:0 "$SYS_QPKG_DIR/data"
+    $CMD_CHMOD 755 "$SYS_QPKG_DIR/IcloudVault.sh" "$SYS_QPKG_DIR/bin/icloud-vault-manager"
+}
