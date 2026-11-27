@@ -114,7 +114,11 @@ else
     tests=""
     if [ "$test" = 1 ]; then
         # The end-to-end tests use curl for the stand-in of GitHub, and switches only debug builds read.
-        tests="apk add --no-cache curl >/dev/null && cargo test --locked"
+        # They expect the manager's own defaults, so they are built without the release's
+        # ICVQ_DEFAULT_* and ICVQ_SUPPORTED_IMAGES (an image pinned by digest is not in their
+        # stand-in registry); the package's program below is built with them.
+        tests="apk add --no-cache curl >/dev/null &&
+            ICVQ_DEFAULT_IMAGE= ICVQ_DEFAULT_DIGEST= ICVQ_SUPPORTED_IMAGES= cargo test --locked"
     fi
     # shellcheck disable=SC2086 # run_args is a list of words.
     $docker run --rm --init --name "$prefix-manager-$$" $run_args \
