@@ -91,6 +91,14 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci --no-audit --no-fund
+      # The runner has no CJK font: without one, the Traditional Chinese
+      # screens are drawn with narrow boxes, and their layout is not the one
+      # people see (the page uses the system's fonts).
+      - name: Install a CJK font
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends fonts-noto-cjk
+          fc-list :lang=zh-tw family | head -n 3
       # The tests use the runner's Google Chrome (channel: 'chrome').
       - run: google-chrome --version
       - run: npm run test:e2e
