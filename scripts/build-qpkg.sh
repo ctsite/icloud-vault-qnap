@@ -12,7 +12,8 @@
 #      build in OUT)
 #   3. the package, in alpine:3.24 with QDK (qnap-dev/QDK at a fixed commit):
 #      qbuild --build-arch x86_64, then the package is unpacked again and
-#      checked: its files and modes, the scripts with `sh -n`, the program's
+#      checked as its own installer reads it: the header's lengths, the QPKG
+#      trailer, the files and modes, the scripts with `sh -n`, the program's
 #      version and that it is static
 #
 # The source is the committed tree: --source names a tar of it (git archive
@@ -138,7 +139,7 @@ $docker run --rm --init --name "$prefix-qbuild-$$" $run_args \
     -v "$work:/w" -e VERSION="$version" -e QDK_COMMIT="$qdk_commit" "$base_image" sh -euc '
         # BusyBox keeps tar, gzip and the other tools: GNU tar changes modes with a call (fchmodat2) that some
         # kernels with Docker (QTS 5.x) refuse with EFAULT.
-        apk add --no-cache bash rsync git file >/dev/null
+        apk add --no-cache bash rsync git file gcc musl-dev >/dev/null
         command -v hexdump >/dev/null || { echo "no hexdump" >&2; exit 1; }
         # QDK, as its InstallToUbuntu.sh installs it (without the encryption tool).
         git clone --quiet https://github.com/qnap-dev/QDK.git /qdk
@@ -147,6 +148,8 @@ $docker run --rm --init --name "$prefix-qbuild-$$" $run_args \
         mkdir -p /etc/config
         sed -e "2d" /qdk/shared/qdk.conf > /etc/config/qdk.conf
         sed -i "2iQDK_PATH_P=/usr/share" /etc/config/qdk.conf
+        # The tool that adds the package'"'"'s checksum trailer, as InstallToUbuntu.sh builds it.
+        cc -O2 -o /usr/local/bin/qpkg_encrypt /qdk/src/qpkg_encrypt.c
 
         s=/w/stage
         mkdir -p $s/icons $s/shared $s/x86_64/bin
@@ -167,12 +170,22 @@ $docker run --rm --init --name "$prefix-qbuild-$$" $run_args \
         pkg=/w/out/IcloudVault_${VERSION}_x86_64.qpkg
         [ -f "$pkg" ] || { cat /w/qbuild.log >&2; echo "no package" >&2; exit 1; }
 
-        # Unpack it as QTS would read it, and look.
-        mkdir /w/check && /usr/share/QDK/bin/qbuild --extract "$pkg" /w/check >/dev/null 2>&1
-        mkdir /w/check/data && tar -xzf /w/check/data.tar.gz -C /w/check/data
+        grep -q "command not found" /w/qbuild.log && { cat /w/qbuild.log >&2; exit 1; }
+        # Unpack it as its own installer reads it: the lengths are in its header.
+        head -c 65536 "$pkg" > /w/header
+        sl=$(sed -n "s/^script_len=\([0-9]*\)\$/\1/p" /w/header | head -n 1)
+        cl=$(sed -n "s/^offset=\$(\/usr\/bin\/expr \$script_len + \([0-9]*\))\$/\1/p" /w/header | head -n 1)
+        dl=$(sed -n "s/^offset=\$(\/usr\/bin\/expr \$offset + \([0-9]*\))\$/\1/p" /w/header | head -n 1)
+        [ -n "$sl" ] && [ -n "$cl" ] && [ -n "$dl" ] || { echo "cannot read the package header" >&2; exit 1; }
+        mkdir -p /w/check/data
+        tail -c +$((sl + 1)) "$pkg" | head -c "$cl" | tar -xO | tar -xz -C /w/check
+        tail -c +$((sl + cl + 1)) "$pkg" | head -c "$dl" > /w/check/data.tar.gz
+        tar -xzf /w/check/data.tar.gz -C /w/check/data
+        tail -c 100 "$pkg" | tr -d "\000" | grep -q QNAPQPKG || { echo "no QPKG trailer" >&2; exit 1; }
         {
             echo "== package"
             ls -l "$pkg"
+            echo "header $sl bytes, control $cl bytes, data $dl bytes; trailer: $(tail -c 100 "$pkg" | tr -d "\000" | tr -s " ")"
             echo "== qpkg.cfg"
             grep -v "^#" /w/check/qpkg.cfg | grep .
             echo "== files"
@@ -180,6 +193,8 @@ $docker run --rm --init --name "$prefix-qbuild-$$" $run_args \
             echo "== scripts"
             sh -n /w/check/data/IcloudVault.sh && echo "IcloudVault.sh parses"
             sh -n /w/check/package_routines && echo "package_routines parses"
+            head -c "$sl" "$pkg" | sh -n && echo "the package'"'"'s own installer parses"
+            sh -n /w/check/qinstall.sh && echo "qinstall.sh parses"
             echo "== manager"
             /w/check/data/bin/icloud-vault-manager --version
             file /w/check/data/bin/icloud-vault-manager
