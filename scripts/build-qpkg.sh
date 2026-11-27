@@ -112,8 +112,8 @@ else
     echo "build-qpkg: building the manager" >&2
     tests=""
     if [ "$test" = 1 ]; then
-        # The integration tests use curl for the stand-in of GitHub.
-        tests="apk add --no-cache curl >/dev/null && cargo test --locked && cargo test --release --locked"
+        # The end-to-end tests use curl for the stand-in of GitHub, and switches only debug builds read.
+        tests="apk add --no-cache curl >/dev/null && cargo test --locked"
     fi
     # shellcheck disable=SC2086 # run_args is a list of words.
     $docker run --rm --init --name "$prefix-manager-$$" $run_args \

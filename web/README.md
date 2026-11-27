@@ -53,16 +53,17 @@ The mock's jobs follow the clock, ten times faster than real in development
 
 ## Scripts
 
-| Script              | What it does                                                                            |
-| ------------------- | --------------------------------------------------------------------------------------- |
-| `npm run dev`       | Development server with the mock API                                                    |
-| `npm run build`     | Type-checks and builds what the package ships into `dist/` (no mock, no service worker) |
-| `npm run build:e2e` | An optimised build with the mock API into `dist-e2e/`, for the end-to-end tests         |
-| `npm run serve`     | Serves `dist-e2e/` the way QTS does: under `/IcloudVault/`, with the package's headers  |
-| `npm run lint`      | ESLint (type-aware, with accessibility rules) and Prettier                              |
-| `npm run typecheck` | TypeScript, strict                                                                      |
-| `npm run test`      | Unit tests (Vitest, jsdom, MSW)                                                         |
-| `npm run test:e2e`  | Builds `dist-e2e/` and runs Playwright in the installed Google Chrome                   |
+| Script                 | What it does                                                                                                   |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `npm run dev`          | Development server with the mock API                                                                           |
+| `npm run build`        | Type-checks and builds what the package ships into `dist/` (no mock, no service worker)                        |
+| `npm run build:e2e`    | An optimised build with the mock API into `dist-e2e/`, for the end-to-end tests                                |
+| `npm run serve`        | Serves `dist-e2e/` the way QTS does: under `/IcloudVault/`, with the package's headers                         |
+| `npm run lint`         | ESLint (type-aware, with accessibility rules) and Prettier                                                     |
+| `npm run typecheck`    | TypeScript, strict                                                                                             |
+| `npm run test`         | Unit tests (Vitest, jsdom, MSW)                                                                                |
+| `npm run test:e2e`     | Builds `dist-e2e/` and runs Playwright in the installed Google Chrome                                          |
+| `npm run test:manager` | Builds `dist/` and runs it against the real manager (`../manager`, with Rust): install, an upgrade, a rollback |
 
 The end-to-end tests use `channel: 'chrome'`, the Google Chrome already on
 the machine; Playwright downloads no browser. They run against
@@ -84,7 +85,8 @@ csp.ts                    the page's policy (a <meta> element) and the package's
 public/boot.js            sets the language and the colour scheme before the first paint
 scripts/serve.ts          the e2e server: the build under /IcloudVault/ with the package's headers
 scripts/keys.ts           lists translation keys the Chinese file lacks
-e2e/                      Playwright tests
+e2e/                      Playwright tests (against the mock)
+e2e-manager/              Playwright tests against the real manager (manager/tests/bridge.rs)
 src/
   api/                    types.ts (the contract), client.ts, endpoints.ts, jobs.ts (polling), messages.ts
   app/                    the root, the hash route, the page state

@@ -160,8 +160,9 @@ write, with the same results):
 - the same folder is not used twice, and no chosen folder is inside another
   one (`/data` inside a photo folder would back the database up into the
   photo archive);
-- a folder that does not exist yet is accepted when its parent exists and
-  passes the rules; the install or apply job creates it, owned by the
+- a folder that does not exist yet is accepted when the nearest folder above
+  it that exists is inside a shared folder and passes the rules; the install
+  or apply job creates it (and the missing folders above it), owned by the
   run-as user.
 
 The container gets more than the config: `TZ` (the NAS's time zone),
@@ -779,6 +780,75 @@ Every Msg key the manager sends, by where it appears. Placeholders as listed.
 - `Started the container`
 - `Restarted the container`
 - `Removed the container {name}; the folders were kept`
+
+## Manager notes
+
+What the manager does beyond the contract above, for whoever changes it
+(`manager/src/`).
+
+- **One program.** `bin/icloud-vault-manager` is the CGI, the worker of a job
+  (`job-run <id>`, started detached with its own session and the job's lock
+  handed over), `resume` (below) and a command line for an administrator's
+  shell: `icloud-vault-manager api GET /service`, `check-updates`,
+  `--version`. It is a static x86_64 program; its only libraries are
+  serde, serde_json, libc and sha2.
+- **Data.** `<Install_Path>/data/` (root only): `jobs/` (a job's file and its
+  log, one JSON entry per line), `state/updates.json`, `state/previous.json`,
+  `state/plan.json`, `run/` (the lock, the session cache, scratch files).
+  `state/settings.json` may hold `managerUrl` to override the address below.
+- **One job at a time.** Every job, whatever its kind or origin, holds one
+  `flock`; a job whose worker died reads as `failed` (`unknown`). Page jobs
+  are `j` and the time in milliseconds; the service's upgrades keep the id
+  the service chose (letters, digits, `-`, `_`, at most 64).
+- **The service's secret** is 32 random bytes in hex, made at install and
+  kept through apply and upgrade (the new container gets the same
+  environment). The manager reads it back from the container's environment,
+  so a reinstalled package without its data folder still knows it.
+- **Where the service reaches the manager:** `ICV_QPKG_MANAGER_URL` is
+  `http://<gateway of system-docker's bridge network>:<QTS's HTTP port
+  (System › Web Access Port)>/IcloudVault/api/service/v1`. The service
+  follows no redirects and trusts no QTS certificate, so a QTS that sends
+  its HTTP port to HTTPS keeps the service from reaching the manager.
+- **The image an install pulls** is `ghcr.io/ctsite/icloud-vault:<default>`
+  by tag, or by digest when the package was built with one
+  (`ICVQ_DEFAULT_DIGEST`); upgrades always go by the digest of a release.
+- **Sizes.** `image.sizeBytes` and `service.available.sizeBytes` are the
+  linux/amd64 layers of the registry's manifest, asked anonymously during
+  `POST /updates/check`; `0` until then.
+- **The package's releases.** A release `v<version>` of
+  `ctsite/icloud-vault-qnap` carries `icloud-vault-qnap_<version>_x86_64.qpkg`;
+  its SHA-256 is GitHub's own digest of the asset, else a line of the notes,
+  `SHA-256: <hex>` or `<hex>  <file name>`. A release without one is not
+  offered. Only files under
+  `https://github.com/ctsite/icloud-vault-qnap/releases/download/` are
+  downloaded, over HTTPS only (QTS's curl, redirects included).
+- **This package's upgrade** runs its worker from a copy of the program in
+  `run/`, since QTS's installer (`sh <file>.qpkg`) replaces the one in
+  `bin/`. A refusal that mentions a signature is `signature_refused`,
+  anything else `install_failed`. QTS starts the new package with its
+  service script, which runs `icloud-vault-manager resume`: that waits
+  (detached) until the old worker has returned from the installer, closes the
+  job and starts step 2 of a plan.
+- **Database copies.** Before a page upgrade the manager copies the stopped
+  service's `icloud-vault.db` (and its `-wal`) to
+  `icloud-vault-<from>.db`. "The schema changed" is SQLite's `user_version`,
+  read from the database's first page or, when the WAL holds a newer
+  committed copy of it, from the WAL. Every file of the data folder is opened
+  without following links and created only when it is not there.
+- **Health.** A new container must report `healthy` within 120 seconds (an
+  upgrade the service asked for: its `healthTimeoutSeconds`); one that stops
+  is `exited`, one killed for memory `out_of_memory` (with the NAS's
+  available memory). After a start or a restart, a container that stops
+  within five seconds fails the job.
+- **The web server.** The package's Apache configuration
+  (`shared/IcloudVault.sh`) runs only the manager, passes the service's
+  `Authorization` header to it (`CGIPassAuth`, and `SetEnvIf` for an Apache
+  without it), and is checked with the server's own `-t` before QTS's web
+  server reloads; a configuration it refuses is taken out again.
+- **Stand-ins.** Debug builds read switches the tests use (`ICVQ_ROOT` for a
+  scratch host, `ICVQ_QTS_AUTH`, `ICVQ_GITHUB_API`, `ICVQ_REGISTRY`,
+  `ICVQ_TEST_*`); release builds ignore them. `ICVQ_DATA`,
+  `ICVQ_DOCKER_SOCK` and `ICVQ_CS_DOCKER_SOCK` work in every build.
 
 ## Security headers
 
