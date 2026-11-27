@@ -2,22 +2,86 @@
 
 A QNAP app (QPKG) that installs and manages [Vault for iCloud](https://github.com/ctsite/icloud-vault) on QTS through Container Station.
 
-> **Status:** in development, with no release yet. The package builds and
-> its manager is tested against stand-ins of Docker, QTS and GitHub; it has
-> not been installed on a NAS yet.
+> **Not affiliated with Apple or QNAP.** This is an independent project. It is not affiliated with, endorsed by or sponsored by Apple Inc. or QNAP Systems, Inc. iCloud is a trademark of Apple Inc., registered in the U.S. and other countries. QNAP and QTS are trademarks of QNAP Systems, Inc.
 
-Vault for iCloud is a self-hosted Docker service that backs up the photos of one or more iCloud accounts and serves them as a web album. This package is only a way to run that service on a QNAP NAS; the service itself works the same anywhere Docker runs.
+Vault for iCloud is a self-hosted Docker service that backs up the photos of one or more iCloud accounts and serves them as a web album. This package is only a way to run that service on a QNAP NAS; the service itself works the same anywhere Docker runs, and everything about photos, iCloud accounts and users is on its own website ([its documentation](https://github.com/ctsite/icloud-vault#documentation)).
 
-What the package does:
+## What the package does
 
-- **Install.** A setup wizard picks the shared folders for the service's data and photos, the port and the NAS user it runs as, then pulls the image and creates the container.
-- **Manage.** A page on the QTS desktop shows whether the service is running, its resource use and its logs, and opens the Vault for iCloud website.
-- **Upgrade safely.** An upgrade recreates the container with the new image and switches back to the previous one if it does not pass its health check. The Vault for iCloud website can ask for the same upgrade.
-- **Keep your data.** Photos and the service's data stay in the shared folders you choose, so removing or reinstalling the package never deletes them.
+- **Install.** A setup wizard picks the shared folders for the service's data, cache and photos, the port and the NAS user it runs as, then pulls the service's image and creates the container.
+- **Manage.** A page on the QTS desktop shows whether the service is running, its resource use and its log, starts, stops and restarts it, changes the folders or the port, and opens the Vault for iCloud website.
+- **Upgrade safely.** An upgrade recreates the container with the new image and switches back to the previous one if it does not pass its health check within two minutes, putting the database back when the new version had changed it. The Vault for iCloud website asks the package for the same upgrade, so administrators can upgrade from there too.
+- **Upgrade itself.** The page shows new versions of the package as well, and installs them after checking their SHA-256.
+- **Keep your data.** Photos and the service's data stay in the shared folders you choose, so stopping, upgrading, removing or reinstalling the package never deletes them.
 
-The package's page only manages the container, and only QTS administrators can open it. Albums, accounts and settings are all on the Vault for iCloud website.
+## What it does not do
 
-It is for x86_64 models with QTS 5 and requires Container Station. The package has no QNAP signature: allow apps without a valid digital signature in App Center's settings before installing it by hand.
+- It is not the photo website: albums, iCloud accounts, users and settings are on the Vault for iCloud website, which the page opens.
+- It does not include the service: the image (`ghcr.io/ctsite/icloud-vault`) is downloaded when you install, so the NAS needs internet access.
+- It does not stop the service when the package is stopped or removed: the container runs on Docker's restart policy. Stop or remove it on the page first if you want it gone.
+- It only lets QTS administrators in. The website's own users are separate.
+
+## Requirements
+
+- A QNAP NAS with an x86_64 processor and QTS 5.0 or later.
+- Container Station, installed and running.
+- Internet access, to download the image and to check for updates (GitHub).
+
+## Installing
+
+The package has no QNAP signature, so App Center refuses it until you allow
+that:
+
+1. Download `icloud-vault-qnap_<version>_x86_64.qpkg` from the
+   [releases](https://github.com/ctsite/icloud-vault-qnap/releases), and
+   check its SHA-256 against the one shown there.
+2. In **App Center**, open **Settings** (the gear) › **General** and turn on
+   **Allow installation of applications without a valid digital
+   signature**.
+3. In App Center, choose **Install Manually**, pick the `.qpkg` file and
+   confirm the warning.
+4. Open **Vault for iCloud** from the QTS desktop. The wizard suggests
+   folders under `/share/Container/icloud-vault/`, port 8484 and the first
+   NAS user other than `admin`; choose the shared folders where the photos
+   should go. Folders that do not exist yet are created for that user.
+5. When the container is running, the page shows the **setup code**. Open
+   the website with **Open Vault for iCloud**, enter the code and create the
+   first administrator ([the service's installation guide](https://github.com/ctsite/icloud-vault/blob/main/docs/installation.md#first-run-setup)).
+
+Keep the signature setting on if you want the package to upgrade itself:
+QTS refuses unsigned packages again otherwise.
+
+## Upgrading
+
+The page checks GitHub when it opens and lists the service and the package
+with their current and new versions. **Upgrade** for the service pulls the
+release's image by its digest, recreates the container and checks it; if
+the new version fails, the previous container comes back. When a release of
+the service needs a newer package, the page offers **Upgrade everything**:
+the package first, then the service.
+
+## Removing
+
+Removing the package in App Center removes the page and the manager. The
+container, its data and photo folders stay exactly as they are, and
+installing the package again finds the container and manages it again. To
+stop the service for good, use **Stop** or **Remove container** on the page
+before removing the package; the folders are kept either way.
+
+## Running commands in the service
+
+The container (`icloud-vault`) lives on Container Station's system Docker,
+which Container Station's own list does not show (so it cannot be deleted
+there by mistake). To run one of the service's commands
+([getting back in](https://github.com/ctsite/icloud-vault/blob/main/docs/configuration.md#getting-back-in)),
+sign in to the NAS over SSH as an administrator and use Container Station's
+`system-docker`:
+
+```sh
+CS=$(/sbin/getcfg container-station Install_Path -f /etc/config/qpkg.conf)
+"$CS/bin/system-docker" exec icloud-vault icloud-vault setup-code
+"$CS/bin/system-docker" exec icloud-vault icloud-vault network reset
+```
 
 ## Development
 
@@ -35,6 +99,8 @@ It is for x86_64 models with QTS 5 and requires Container Station. The package h
 - `qpkg.cfg`, `package_routines`, `shared/IcloudVault.sh` and `icons/`: the
   package for QDK. `node scripts/make-icons.mjs` draws the icons from the
   product mark.
+- CI (`.github/workflows/ci.yml`) runs the manager's and the page's checks
+  and tests on every change; it does not build the package.
 
 ### Building the package
 
@@ -43,15 +109,18 @@ any Linux machine with Docker, a QNAP NAS with Container Station included:
 the page, the static manager and the package (QDK's `qbuild`, at a fixed
 commit) are each made in a throwaway container from the committed tree, and
 the package is unpacked again and checked. `--test` runs the manager's tests
-first; `scripts/build-qpkg.sh --help` lists the options.
+first; `scripts/build-qpkg.sh --help` lists the options, among them the
+service version the package installs by default
+(`ICVQ_DEFAULT_IMAGE`, `ICVQ_DEFAULT_DIGEST`) and the versions it can run
+(`ICVQ_SUPPORTED_IMAGES`).
 
 ```sh
 scripts/build-qpkg.sh --test --out build
 ```
 
-## Not affiliated with Apple or QNAP
-
-This is an independent project. It is not affiliated with, endorsed by or sponsored by Apple Inc. or QNAP Systems, Inc. iCloud is a trademark of Apple Inc., registered in the U.S. and other countries. QNAP and QTS are trademarks of QNAP Systems, Inc.
+A release of the package is a GitHub release of this repository tagged
+`v<version>` (the version in `manager/Cargo.toml`), with the `.qpkg`
+attached: the manager takes package upgrades only from there.
 
 ## License
 
