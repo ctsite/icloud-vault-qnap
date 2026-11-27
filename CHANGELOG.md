@@ -6,7 +6,7 @@ service it installs has its versions in
 [its changelog](https://github.com/ctsite/icloud-vault/blob/main/CHANGELOG.md).
 Each section is also the release's notes on GitHub.
 
-## 0.1.0 - Unreleased
+## 0.1.0 - 2026-11-28
 
 The first release: install and manage Vault for iCloud on QTS through
 Container Station.
