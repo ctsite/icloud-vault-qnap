@@ -185,9 +185,15 @@ case "$1" in
 		fi
 		fix_permissions
 		install_icons
+		# Never leave QTS's own web server with a configuration it refuses because
+		# of this package: its check runs without the page's file, then with it,
+		# and only a check that passed without and fails with it takes the page
+		# off again. (A refusal that has nothing to do with this package is QTS's.)
+		remove_apache_conf
+		baseline=0
+		apache_conf_ok || baseline=1
 		write_apache_conf
-		if ! apache_conf_ok; then
-			# Never leave QTS's own web server with a configuration it refuses.
+		if [ "$baseline" -eq 0 ] && ! apache_conf_ok; then
 			remove_apache_conf
 			log "the web server refused the page's configuration; the page is not published" 2
 			echo "$QPKG_NAME: the web server refused the configuration."

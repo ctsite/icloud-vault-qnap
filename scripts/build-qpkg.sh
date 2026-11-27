@@ -59,7 +59,7 @@ while [ $# -gt 0 ]; do
     --test) test=1; shift ;;
     --skip-web) skip_web=1; shift ;;
     --skip-manager) skip_manager=1; shift ;;
-    -h | --help) sed -n '2,35p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,34p' "$0"; exit 0 ;;
     *) echo "build-qpkg: unknown option $1" >&2; exit 2 ;;
     esac
 done
@@ -196,11 +196,28 @@ $docker run --rm --init --name "$prefix-qbuild-$$" $run_args \
             head -c "$sl" "$pkg" | sh -n && echo "the package'"'"'s own installer parses"
             sh -n /w/check/qinstall.sh && echo "qinstall.sh parses"
             echo "== manager"
-            /w/check/data/bin/icloud-vault-manager --version
-            file /w/check/data/bin/icloud-vault-manager
+            m=/w/check/data/bin/icloud-vault-manager
+            $m --version
+            file $m
+            # The release program as a CGI, with nothing around it: no session, no QTS, no Docker.
+            cgi() {
+                method=$1 path=$2
+                shift 2
+                env -i GATEWAY_INTERFACE=CGI/1.1 REQUEST_METHOD="$method" PATH_INFO="$path" HTTP_HOST=nas:8080 \
+                    ICVQ_DATA=/tmp/icvq-data ICVQ_DOCKER_SOCK=/nonexistent.sock "$@" $m </dev/null | head -n 1
+            }
+            echo "session, no cookie: $(cgi GET /v1/session)"
+            echo "session, a cookie QTS cannot check: $(cgi GET /v1/session HTTP_COOKIE=NAS_SID=x)"
+            echo "a POST from elsewhere: $(cgi POST /v1/service/start HTTP_COOKIE=NAS_SID=x)"
+            echo "the service without Docker: $(cgi GET /service/v1/info HTTP_AUTHORIZATION="Bearer $(printf %064d 0)")"
+            echo "the tests'"'"' switches: $(env ICVQ_TEST_VERSION=9.9.9 $m --version)"
         } > /w/check.txt
         cat /w/check.txt
         grep -q "icloud-vault-manager $VERSION" /w/check.txt || { echo "the manager is not version $VERSION" >&2; exit 1; }
+        for want in "no cookie: Status: 401" "cannot check: Status: 503" "from elsewhere: Status: 403" "without Docker: Status: 503" \
+            "switches: icloud-vault-manager $VERSION"; do
+            grep -q "$want" /w/check.txt || { echo "the release program did not answer: $want" >&2; exit 1; }
+        done
         [ ! -e /w/check/data/data ] || { echo "runtime data in the package" >&2; exit 1; }
         cp "$pkg" "/w/icloud-vault-qnap_${VERSION}_x86_64.qpkg"'
 

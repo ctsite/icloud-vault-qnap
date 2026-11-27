@@ -844,7 +844,9 @@ What the manager does beyond the contract above, for whoever changes it
   (`shared/IcloudVault.sh`) runs only the manager, passes the service's
   `Authorization` header to it (`CGIPassAuth`, and `SetEnvIf` for an Apache
   without it), and is checked with the server's own `-t` before QTS's web
-  server reloads; a configuration it refuses is taken out again.
+  server reloads: when the server accepts its configuration without the
+  package's file and refuses it with the file, the file is taken out again
+  and the package does not start.
 - **Stand-ins.** Debug builds read switches the tests use (`ICVQ_ROOT` for a
   scratch host, `ICVQ_QTS_AUTH`, `ICVQ_GITHUB_API`, `ICVQ_REGISTRY`,
   `ICVQ_TEST_*`); release builds ignore them. `ICVQ_DATA`,
