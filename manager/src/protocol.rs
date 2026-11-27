@@ -95,7 +95,7 @@ pub fn view(store: &Store, jf: &JobFile) -> Value {
 
 /// `GET /info`.
 pub fn info() -> Value {
-    json!({ "protocol": PROTOCOL, "manager": crate::VERSION, "supportedImages": service::SUPPORTED_IMAGES })
+    json!({ "protocol": PROTOCOL, "manager": crate::version(), "supportedImages": service::SUPPORTED_IMAGES })
 }
 
 /// `POST /upgrades`.

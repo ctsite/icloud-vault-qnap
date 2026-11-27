@@ -175,13 +175,13 @@ pub fn view(store: &Store, service_current: &str) -> Value {
     json!({
         "checkedAt": c.checked_at,
         "error": c.error,
-        "package": { "current": crate::VERSION, "available": pkg.map(|p| json!(p)) },
+        "package": { "current": crate::version(), "available": pkg.map(|p| json!(p)) },
         "service": { "current": service_current, "available": svc },
     })
 }
 
 pub fn package_available(c: &Cache) -> Option<PackageRelease> {
-    let me = Version::parse(crate::VERSION)?;
+    let me = Version::parse(&crate::version())?;
     c.package_releases.iter().find(|r| Version::parse(&r.version).is_some_and(|v| v > me)).cloned().map(|mut r| {
         r.url.clear();
         r
@@ -190,7 +190,7 @@ pub fn package_available(c: &Cache) -> Option<PackageRelease> {
 
 /// The release to download for a package upgrade (with its URL).
 pub fn package_download(c: &Cache) -> Option<PackageRelease> {
-    let me = Version::parse(crate::VERSION)?;
+    let me = Version::parse(&crate::version())?;
     c.package_releases.iter().find(|r| Version::parse(&r.version).is_some_and(|v| v > me)).cloned()
 }
 
@@ -201,7 +201,7 @@ pub fn service_available(c: &Cache, current: &str) -> Option<ServiceRelease> {
 
 /// Whether this package can run `release` now; else the package version it needs first.
 pub fn needs_package(c: &Cache, release: &ServiceRelease) -> Option<String> {
-    let me = Version::parse(crate::VERSION)?;
+    let me = Version::parse(&crate::version())?;
     if let Some(req) = &release.requires_package
         && Version::parse(req).is_some_and(|r| r > me)
     {

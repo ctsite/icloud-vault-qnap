@@ -47,6 +47,11 @@ pub const VERSION: &str = match option_env!("ICVQ_VERSION") {
     _ => env!("CARGO_PKG_VERSION"),
 };
 
+/// This program's version; the tests may play a newer package (`ICVQ_TEST_VERSION`, debug builds only).
+pub fn version() -> String {
+    util::test_env("ICVQ_TEST_VERSION").unwrap_or_else(|| VERSION.to_string())
+}
+
 const USAGE: &str = "usage: icloud-vault-manager api <METHOD> <path> [json-body]
        icloud-vault-manager check-updates
        icloud-vault-manager resume
@@ -60,7 +65,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let code = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["--version" | "-V" | "version"] => {
-            println!("icloud-vault-manager {VERSION}");
+            println!("icloud-vault-manager {}", version());
             0
         }
         ["job-run", id] => tasks::worker(id),

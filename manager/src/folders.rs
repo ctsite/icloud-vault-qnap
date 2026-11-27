@@ -102,27 +102,22 @@ pub fn mkdir(path: &str) -> Result<Value, ApiError> {
     Ok(json!({ "path": norm }))
 }
 
-/// Creates the folders of a config that do not exist yet (their parents do), owned by the run-as user; existing
-/// folders are left as they are, except that `/data` and `/cache` are given to the run-as user when they are not
-/// theirs yet (the service does that too when it starts). Returns the folders created.
+/// Creates the folders of a config that do not exist yet (their parents do), owned by the run-as user. Existing
+/// folders are left as they are: the service gives `/data` and `/cache` to the run-as user itself when it starts, and
+/// never changes the photo folders. Returns the folders created.
 pub fn prepare(config: &Config) -> Result<Vec<String>, (String, io::Error)> {
-    use std::os::unix::fs::{MetadataExt, chown};
     let mut created = Vec::new();
-    for (field, path) in config.folder_fields() {
+    for (_, path) in config.folder_fields() {
         let p = host(&path);
         match fs::symlink_metadata(&p) {
             Ok(_) => {
-                let m = fs::metadata(&p).map_err(|e| (path.clone(), e))?;
-                if !m.is_dir() {
+                if !fs::metadata(&p).map_err(|e| (path.clone(), e))?.is_dir() {
                     return Err((path.clone(), io::Error::new(io::ErrorKind::AlreadyExists, "not a folder")));
-                }
-                if (field == "folders.data" || field == "folders.cache") && m.uid() != config.user.uid && config.user.uid != 0 {
-                    chown(&p, Some(config.user.uid), Some(config.user.gid)).map_err(|e| (path.clone(), e))?;
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 fs::DirBuilder::new().mode(0o755).create(&p).map_err(|e| (path.clone(), e))?;
-                if let Err(e) = chown(&p, Some(config.user.uid), Some(config.user.gid)) {
+                if let Err(e) = std::os::unix::fs::chown(&p, Some(config.user.uid), Some(config.user.gid)) {
                     // Only root may give a folder away; the tests run as someone else.
                     if !(cfg!(debug_assertions) && e.kind() == io::ErrorKind::PermissionDenied) {
                         return Err((path.clone(), e));

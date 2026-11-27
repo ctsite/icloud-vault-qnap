@@ -79,7 +79,7 @@ pub fn run(ctx: &mut Ctx) -> Fin {
         p["sha256"].as_str().unwrap_or("").to_ascii_lowercase(),
         p["sizeBytes"].as_u64().unwrap_or(0),
     );
-    ctx.log(msg!("Upgrading this package: {from} → {to}", from = crate::VERSION, to = &to));
+    ctx.log(msg!("Upgrading this package: {from} → {to}", from = crate::version(), to = &to));
     if let Some(next) = ctx.file.job.plan.as_ref().and_then(|p| p.next.clone()) {
         ctx.log(msg!(
             "Next: upgrading the service to {version} once the package is installed",
@@ -193,7 +193,7 @@ fn restart_service_script() {
 
 /// Closes a package upgrade that this version of the manager is the result of. Returns whether it did.
 pub fn finish_installed(store: &Store, jf: &mut JobFile) -> bool {
-    if jf.job.kind != "package_upgrade" || jobs::is_final(&jf.job.status) || jf.job.to.as_deref() != Some(crate::VERSION) {
+    if jf.job.kind != "package_upgrade" || jobs::is_final(&jf.job.status) || jf.job.to.as_deref() != Some(crate::version().as_str()) {
         return false;
     }
     let past_verify = jf.job.steps.iter().any(|s| (s.key == "install" || s.key == "reload") && s.status != "pending");
@@ -207,7 +207,7 @@ pub fn finish_installed(store: &Store, jf: &mut JobFile) -> bool {
         }
     }
     jf.job.status = "succeeded".into();
-    jf.job.result = Some(json!({ "version": crate::VERSION }));
+    jf.job.result = Some(json!({ "version": crate::version() }));
     jf.job.finished_at = Some(util::now_rfc3339());
     if let Some(p) = jf.job.plan.as_mut() {
         p.next = None;

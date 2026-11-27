@@ -144,7 +144,7 @@ fn session(user: &str, d: &Docker) -> Value {
     json!({
         "user": user,
         "manager": {
-            "version": crate::VERSION,
+            "version": crate::version(),
             "arch": std::env::consts::ARCH,
             "protocol": crate::protocol::PROTOCOL,
             "supportedImages": service::SUPPORTED_IMAGES,
@@ -270,7 +270,7 @@ fn upgrades(req: &Req, store: &Store, d: &Docker) -> Result<Reply, ApiError> {
                 id,
                 kind: "package_upgrade".into(),
                 origin: "page".into(),
-                from: Some(crate::VERSION.to_string()),
+                from: Some(crate::version()),
                 to: Some(r.version.clone()),
                 plan,
                 params: package::value_of(&r),

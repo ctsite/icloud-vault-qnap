@@ -3,11 +3,13 @@
 # Station is one): every step runs in a throwaway container, so nothing is
 # installed on the machine itself.
 #
-#   scripts/build-qpkg.sh [--source TAR] [--out DIR] [--test] [--skip-web]
+#   scripts/build-qpkg.sh [--source TAR] [--out DIR] [--test] [--skip-web] [--skip-manager]
 #
 #   1. the management page (web/), in node:24-alpine3.24: npm ci, npm run build
 #   2. the manager, in rust:1.99-alpine3.24: a static x86_64 (musl) program,
 #      with the unit and integration tests first when --test is given
+#      (--skip-web, --skip-manager: reuse the page or the program of the last
+#      build in OUT)
 #   3. the package, in alpine:3.24 with QDK (qnap-dev/QDK at a fixed commit):
 #      qbuild --build-arch x86_64, then the package is unpacked again and
 #      checked: its files and modes, the scripts with `sh -n`, the program's
@@ -44,6 +46,7 @@ source=
 out=$top/build
 test=0
 skip_web=0
+skip_manager=0
 
 need() {
     [ "$2" -ge 2 ] || { echo "build-qpkg: $1 needs a value" >&2; exit 2; }
@@ -54,7 +57,8 @@ while [ $# -gt 0 ]; do
     --out) need "$1" $#; out=$2; shift 2 ;;
     --test) test=1; shift ;;
     --skip-web) skip_web=1; shift ;;
-    -h | --help) sed -n '2,33p' "$0"; exit 0 ;;
+    --skip-manager) skip_manager=1; shift ;;
+    -h | --help) sed -n '2,35p' "$0"; exit 0 ;;
     *) echo "build-qpkg: unknown option $1" >&2; exit 2 ;;
     esac
 done
@@ -102,31 +106,40 @@ fi
 rm -rf "$out/web-dist" && cp -R "$work/web" "$out/web-dist"
 
 # 2. The manager.
-echo "build-qpkg: building the manager" >&2
-tests=""
-if [ "$test" = 1 ]; then
-    # The integration tests use curl for the stand-in of GitHub.
-    tests="apk add --no-cache curl >/dev/null && cargo test --locked && cargo test --release --locked"
+if [ "$skip_manager" = 1 ] && [ -f "$out/manager-bin" ]; then
+    cp "$out/manager-bin" "$work/bin/icloud-vault-manager"
+else
+    echo "build-qpkg: building the manager" >&2
+    tests=""
+    if [ "$test" = 1 ]; then
+        # The integration tests use curl for the stand-in of GitHub.
+        tests="apk add --no-cache curl >/dev/null && cargo test --locked && cargo test --release --locked"
+    fi
+    # shellcheck disable=SC2086 # run_args is a list of words.
+    $docker run --rm --init --name "$prefix-manager-$$" $run_args \
+        -v "$work:/w" -v "$registry:/usr/local/cargo/registry" -v "$target:/target" \
+        -e CARGO_TARGET_DIR=/target -e CARGO_TERM_COLOR=never -e ICVQ_VERSION="$version" \
+        -e ICVQ_DEFAULT_IMAGE="${ICVQ_DEFAULT_IMAGE:-}" -e ICVQ_DEFAULT_DIGEST="${ICVQ_DEFAULT_DIGEST:-}" \
+        -e ICVQ_SUPPORTED_IMAGES="${ICVQ_SUPPORTED_IMAGES:-}" \
+        ${CARGO_BUILD_JOBS:+-e CARGO_BUILD_JOBS="$CARGO_BUILD_JOBS"} \
+        "$rust_image" sh -euc "
+            mkdir /src && tar -C /src -xf /w/source.tar && cd /src
+            ${tests:-true}
+            cargo build --release --locked
+            cp /target/release/icloud-vault-manager /w/bin/icloud-vault-manager"
+
 fi
-# shellcheck disable=SC2086 # run_args is a list of words.
-$docker run --rm --init --name "$prefix-manager-$$" $run_args \
-    -v "$work:/w" -v "$registry:/usr/local/cargo/registry" -v "$target:/target" \
-    -e CARGO_TARGET_DIR=/target -e CARGO_TERM_COLOR=never -e ICVQ_VERSION="$version" \
-    -e ICVQ_DEFAULT_IMAGE="${ICVQ_DEFAULT_IMAGE:-}" -e ICVQ_DEFAULT_DIGEST="${ICVQ_DEFAULT_DIGEST:-}" \
-    -e ICVQ_SUPPORTED_IMAGES="${ICVQ_SUPPORTED_IMAGES:-}" \
-    ${CARGO_BUILD_JOBS:+-e CARGO_BUILD_JOBS="$CARGO_BUILD_JOBS"} \
-    "$rust_image" sh -euc "
-        mkdir /src && tar -C /src -xf /w/source.tar && cd /src
-        ${tests:-true}
-        cargo build --release --locked
-        cp /target/release/icloud-vault-manager /w/bin/icloud-vault-manager"
+cp "$work/bin/icloud-vault-manager" "$out/manager-bin"
 
 # 3. The package, and the check of what is in it.
 echo "build-qpkg: packaging" >&2
 # shellcheck disable=SC2086 # run_args is a list of words.
 $docker run --rm --init --name "$prefix-qbuild-$$" $run_args \
     -v "$work:/w" -e VERSION="$version" -e QDK_COMMIT="$qdk_commit" "$base_image" sh -euc '
-        apk add --no-cache bash coreutils tar gzip rsync util-linux git file >/dev/null
+        # BusyBox keeps tar, gzip and the other tools: GNU tar changes modes with a call (fchmodat2) that some
+        # kernels with Docker (QTS 5.x) refuse with EFAULT.
+        apk add --no-cache bash rsync git file >/dev/null
+        command -v hexdump >/dev/null || { echo "no hexdump" >&2; exit 1; }
         # QDK, as its InstallToUbuntu.sh installs it (without the encryption tool).
         git clone --quiet https://github.com/qnap-dev/QDK.git /qdk
         git -C /qdk checkout --quiet "$QDK_COMMIT"
@@ -134,11 +147,6 @@ $docker run --rm --init --name "$prefix-qbuild-$$" $run_args \
         mkdir -p /etc/config
         sed -e "2d" /qdk/shared/qdk.conf > /etc/config/qdk.conf
         sed -i "2iQDK_PATH_P=/usr/share" /etc/config/qdk.conf
-        # qbuild names its tools by absolute path: GNU ones where it needs them.
-        for t in tar gzip; do
-            g=/usr/bin/$t
-            if [ -x $g ] && [ "$(readlink -f /bin/$t)" != "$(readlink -f $g)" ]; then ln -sf $g /bin/$t; fi
-        done
 
         s=/w/stage
         mkdir -p $s/icons $s/shared $s/x86_64/bin
