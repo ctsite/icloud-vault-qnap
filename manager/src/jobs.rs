@@ -559,8 +559,11 @@ pub fn worker_lock(store: &Store) -> Option<Lock> {
 pub fn wait_lock(store: &Store, limit: Duration) -> Option<Lock> {
     let until = Instant::now() + limit;
     loop {
-        if let Ok(Some(l)) = try_lock(store, Duration::ZERO) {
-            return Some(l);
+        match try_lock(store, Duration::ZERO) {
+            Ok(Some(l)) => return Some(l),
+            // The data folder is gone (the package was removed): nothing to wait for.
+            Err(_) => return None,
+            Ok(None) => {}
         }
         if Instant::now() >= until {
             return None;
