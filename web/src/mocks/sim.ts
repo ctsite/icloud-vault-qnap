@@ -590,7 +590,7 @@ function withOtherFailure(
                 ? msg('Last output of the container:')
                 : msg('Last output of the new container:'),
             ),
-            { raw: 'ERROR /photos is not writable by uid 1001' },
+            { raw: 'ERROR /icloud is not writable by uid 1001' },
           ]
         : [say(msg('Something went wrong on the NAS: {error}'), { error })]
   }

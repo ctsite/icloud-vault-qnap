@@ -18,7 +18,7 @@ function config(data: string, cache: string, ...photos: string[]): Config {
       cache,
       photos: photos.map((host, index) => ({
         host,
-        container: index ? `/photos${index + 1}` : '/photos',
+        container: index ? `/icloud${index + 1}` : '/icloud',
       })),
     },
     port: 8484,
@@ -81,15 +81,15 @@ describe('folder rules', () => {
   })
 
   it('gives each new photo folder the lowest free container path, never moving the others', () => {
-    expect(nextPhotoMount([])).toBe('/photos')
-    expect(nextPhotoMount([{ host: '/share/P', container: '/photos' }])).toBe('/photos2')
+    expect(nextPhotoMount([])).toBe('/icloud')
+    expect(nextPhotoMount([{ host: '/share/P', container: '/icloud' }])).toBe('/icloud2')
     expect(
       nextPhotoMount([
-        { host: '/share/P', container: '/photos' },
-        { host: '/share/R', container: '/photos3' },
+        { host: '/share/P', container: '/icloud' },
+        { host: '/share/R', container: '/icloud3' },
       ]),
-    ).toBe('/photos2')
-    expect(nextPhotoMount([{ host: '/share/R', container: '/photos2' }])).toBe('/photos')
+    ).toBe('/icloud2')
+    expect(nextPhotoMount([{ host: '/share/R', container: '/icloud2' }])).toBe('/icloud')
   })
 
   it('makes a breadcrumb from /share down', () => {

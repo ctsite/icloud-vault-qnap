@@ -63,7 +63,7 @@ export function FolderField({
 }: {
   id: string
   label: string
-  /** The path in the container: /data, /cache, /photos. */
+  /** The path in the container: /data, /cache, /icloud. */
   mount: string
   /** Show the container path beside the field (photo folders) instead of in the label. */
   mountInside?: boolean

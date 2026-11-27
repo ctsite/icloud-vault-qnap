@@ -115,7 +115,7 @@ export const tweaks: Record<string, (db: MockDb) => void> = {
     if (!db.config) return
     db.config.folders.photos.push({
       host: '/share/Archive/iCloud/Family members with a very long folder name',
-      container: '/photos2',
+      container: '/icloud2',
     })
   },
   // Held jobs (screenshots)

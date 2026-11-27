@@ -154,5 +154,5 @@ test('opens the page of a start that failed', async ({ page, tr }) => {
   await expect(page.getByRole('alert')).toContainText(
     tr('The container stopped by itself (exit code {code}).', { code: 3 }),
   )
-  await expect(page.getByText('ERROR /photos is not writable by uid 1001')).toBeVisible()
+  await expect(page.getByText('ERROR /icloud is not writable by uid 1001')).toBeVisible()
 })

@@ -87,14 +87,14 @@ export function configFolderProblems(config: Config): Record<string, Msg> {
   return problems
 }
 
-/** Where a newly added photo folder appears in the container: the lowest free /photos<n>. */
+/** Where a newly added photo folder appears in the container: the lowest free /icloud<n>. */
 export function nextPhotoMount(existing: readonly PhotoFolder[]): string {
   const used = new Set(existing.map((folder) => folder.container))
-  if (!used.has('/photos')) return '/photos'
+  if (!used.has('/icloud')) return '/icloud'
   for (let n = 2; n < 100; n += 1) {
-    if (!used.has(`/photos${n}`)) return `/photos${n}`
+    if (!used.has(`/icloud${n}`)) return `/icloud${n}`
   }
-  return `/photos${existing.length + 1}`
+  return `/icloud${existing.length + 1}`
 }
 
 export const maxPhotoFolders = 8

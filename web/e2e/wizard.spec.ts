@@ -95,7 +95,7 @@ test('refuses folders outside /share, chosen twice or inside each other', async 
   await open(page, '', 'fresh')
   await dataField(page, tr).fill('/etc/config')
   await cacheField(page, tr).fill('/share/.qpkg/cache')
-  await photoField(page, tr, 1, '/photos').fill('/share/Container/icloud-vault')
+  await photoField(page, tr, 1, '/icloud').fill('/share/Container/icloud-vault')
   await page.getByRole('button', { name: tr('Next') }).click()
   await expect(dataField(page, tr)).toBeFocused()
   await expect(dataField(page, tr)).toHaveAttribute('aria-invalid', 'true')
@@ -116,7 +116,7 @@ test('refuses folders outside /share, chosen twice or inside each other', async 
   await expect(dataField(page, tr)).toBeFocused()
   await expect(page.getByRole('textbox', { name: tr('Port on the NAS') })).toHaveCount(0)
 
-  await photoField(page, tr, 1, '/photos').fill('/share/Photos/iCloud')
+  await photoField(page, tr, 1, '/icloud').fill('/share/Photos/iCloud')
   await page.getByRole('button', { name: tr('Next') }).click()
   await expect(page.getByRole('textbox', { name: tr('Port on the NAS') })).toBeVisible()
 })
@@ -137,20 +137,20 @@ test('adds a photo folder with its own container path, and makes a new folder', 
     'true',
   )
   await page.getByRole('button', { name: tr('Choose “{name}”', { name: 'Mum' }) }).click()
-  await expect(photoField(page, tr, 2, '/photos2')).toHaveValue('/share/Archive/Mum')
+  await expect(photoField(page, tr, 2, '/icloud2')).toHaveValue('/share/Archive/Mum')
 
-  // A third, then the second goes: the third keeps /photos3.
+  // A third, then the second goes: the third keeps /icloud3.
   await page.getByRole('button', { name: tr('Add a photo folder') }).click()
   await page.getByRole('button', { name: tr('Close') }).click()
-  await photoField(page, tr, 3, '/photos3').fill('/share/Public')
+  await photoField(page, tr, 3, '/icloud3').fill('/share/Public')
   await page
     .getByRole('button', { name: tr('Remove photo folder {number}', { number: 2 }) })
     .click()
-  await expect(photoField(page, tr, 2, '/photos3')).toHaveValue('/share/Public')
+  await expect(photoField(page, tr, 2, '/icloud3')).toHaveValue('/share/Public')
   await page.getByRole('button', { name: tr('Next') }).click()
   await expect(page.getByText(tr('This port is free'))).toBeVisible()
   await page.getByRole('button', { name: tr('Next') }).click()
-  await expect(page.getByText('/share/Public → /photos3')).toBeVisible()
+  await expect(page.getByText('/share/Public → /icloud3')).toBeVisible()
 })
 
 test('refuses a port that QTS uses', async ({ page, tr }) => {

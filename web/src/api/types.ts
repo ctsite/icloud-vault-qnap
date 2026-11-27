@@ -12,7 +12,7 @@ export interface Msg {
 export interface PhotoFolder {
   /** The folder on the NAS. */
   host: string
-  /** Where the container sees it: `/photos`, `/photos2`, … (never changes once used). */
+  /** Where the container sees it: `/icloud`, `/icloud2`, … (never changes once used). */
   container: string
 }
 
