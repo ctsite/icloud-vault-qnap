@@ -268,7 +268,7 @@ function SetupCode({ code }: { code: string }) {
   return (
     <section
       aria-labelledby="setup-title"
-      className="flex flex-wrap items-center gap-x-6 gap-y-4 rounded-xl bg-primary-soft px-5 py-5 text-primary-soft-foreground md:px-7"
+      className="flex flex-wrap items-center gap-x-6 gap-y-4 rounded-2xl bg-primary-soft px-5 py-5 text-primary-soft-foreground md:px-7"
     >
       <div className="flex min-w-0 flex-[1_1_360px] flex-col gap-1">
         <h2 id="setup-title" className="text-md">
@@ -281,7 +281,7 @@ function SetupCode({ code }: { code: string }) {
         </p>
       </div>
       <div className="flex min-w-0 items-center gap-2.5">
-        <span className="min-w-0 rounded-[10px] border border-border bg-card px-3.5 py-2 font-mono text-[20px] font-medium tracking-[0.08em] break-all text-foreground md:text-[24px]">
+        <span className="min-w-0 rounded-[12px] border border-border bg-card px-3.5 py-2 font-mono text-[20px] font-medium tracking-[0.08em] break-all text-foreground md:text-[24px]">
           {code}
         </span>
         <Button

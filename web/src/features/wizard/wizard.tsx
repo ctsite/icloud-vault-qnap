@@ -480,7 +480,7 @@ function WizardFooter({ children }: { children: React.ReactNode }) {
       className={cn(
         'flex justify-end gap-2.5 border-t border-border px-5 py-3.5 md:px-6',
         // Phones: the step's main button stays at the bottom, within reach of a thumb.
-        'max-md:sticky max-md:bottom-0 max-md:rounded-b-xl max-md:bg-card',
+        'max-md:sticky max-md:bottom-0 max-md:rounded-b-2xl max-md:bg-card',
       )}
     >
       {children}

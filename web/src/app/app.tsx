@@ -161,8 +161,8 @@ export function App() {
         <p className="sr-only" role="status">
           {t('Loading…')}
         </p>
-        <Skeleton className="h-[140px] rounded-xl" />
-        <Skeleton className="h-[220px] rounded-xl" />
+        <Skeleton className="h-[140px] rounded-2xl" />
+        <Skeleton className="h-[220px] rounded-2xl" />
       </Main>
     )
   } else {

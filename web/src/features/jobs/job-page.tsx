@@ -79,8 +79,8 @@ export function JobPage({ id }: { id: string }) {
         <p className="sr-only" role="status">
           {t('Loading…')}
         </p>
-        <Skeleton className="h-[60px] w-1/2 rounded-xl" />
-        <Skeleton className="h-[300px] rounded-xl" />
+        <Skeleton className="h-[60px] w-1/2 rounded-2xl" />
+        <Skeleton className="h-[300px] rounded-2xl" />
       </Main>
     )
   }

@@ -217,7 +217,7 @@ function SettingsFormFor({ saved }: { saved: Config }) {
               role="region"
               aria-labelledby="apply-title"
               aria-describedby="apply-text"
-              className="flex flex-wrap items-center gap-x-5 gap-y-3.5 rounded-xl bg-st-warn-bg px-[18px] py-4"
+              className="flex flex-wrap items-center gap-x-5 gap-y-3.5 rounded-2xl bg-st-warn-bg px-[18px] py-4"
             >
               <SyncIcon className="text-st-warn" />
               <div className="min-w-0 flex-[1_1_380px]">

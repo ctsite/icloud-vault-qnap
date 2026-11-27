@@ -11,5 +11,5 @@ export interface CardProps extends HTMLAttributes<HTMLElement> {
 
 /** A surface with a 1 px border and no shadow; only floating things have shadows. */
 export function Card({ as: Tag = 'div', className, ...props }: CardProps) {
-  return <Tag className={cn('rounded-xl border border-border bg-card', className)} {...props} />
+  return <Tag className={cn('rounded-2xl border border-border bg-card', className)} {...props} />
 }

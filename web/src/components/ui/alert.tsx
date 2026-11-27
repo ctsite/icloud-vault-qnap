@@ -42,7 +42,7 @@ export function Alert({ tone, icon, className, children, ...props }: AlertProps)
   return (
     <div
       className={cn(
-        'flex items-start gap-3 rounded-xl px-4 py-3.5 text-[14px] leading-[22px] text-foreground',
+        'flex items-start gap-3 rounded-2xl px-4 py-3.5 text-[14px] leading-[22px] text-foreground',
         '[&>svg]:mt-px',
         toneClass[tone],
         className,

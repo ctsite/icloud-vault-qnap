@@ -25,7 +25,7 @@ export function JobSteps({
     <ol
       aria-label={label}
       className={cn(
-        'm-0 flex list-none flex-col rounded-xl border border-border bg-card px-0 py-2',
+        'm-0 flex list-none flex-col rounded-2xl border border-border bg-card px-0 py-2',
         className,
       )}
     >

@@ -277,7 +277,7 @@ function BrowserBody({
                     onDoubleClick={() => open(dir.path)}
                     onKeyDown={onListKey}
                     className={cn(
-                      'flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-md px-2.5 text-left text-sm',
+                      'flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-[12px] px-2.5 text-left text-sm',
                       isSelected
                         ? 'bg-primary-soft font-semibold text-primary-soft-foreground'
                         : 'hover:bg-muted',
@@ -291,7 +291,7 @@ function BrowserBody({
                     type="button"
                     aria-label={t('Open {name}', { name: dir.name })}
                     onClick={() => open(dir.path)}
-                    className="grid min-h-11 w-11 flex-none place-items-center rounded-md text-faint-foreground hover:bg-muted"
+                    className="grid min-h-11 w-11 flex-none place-items-center rounded-[12px] text-faint-foreground hover:bg-muted"
                   >
                     <ChevronRightIcon size={16} />
                   </button>

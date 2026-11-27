@@ -39,7 +39,7 @@ export function LogView({
       aria-label={live || scroll ? label : undefined}
       tabIndex={scroll ? 0 : undefined}
       className={cn(
-        'rounded-[10px] bg-[#101415] px-4 py-3 font-mono text-[12px] leading-5 text-[#d6dcdd] md:leading-[21px]',
+        'rounded-[12px] bg-[#101415] px-4 py-3 font-mono text-[12px] leading-5 text-[#d6dcdd] md:leading-[21px]',
         scroll && 'max-h-[300px] overflow-auto',
         className,
       )}

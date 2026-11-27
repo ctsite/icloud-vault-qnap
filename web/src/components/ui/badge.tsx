@@ -11,7 +11,7 @@ export function Badge({ variant = 'default', className, ...props }: BadgeProps) 
   return (
     <span
       className={cn(
-        'inline-flex h-[22px] items-center gap-1 rounded-md border px-2 text-[12px] leading-none font-semibold whitespace-nowrap',
+        'inline-flex h-[22px] items-center gap-1 rounded-[8px] border px-2 text-[12px] leading-none font-semibold whitespace-nowrap',
         variant === 'default' && 'border-border bg-card text-muted-foreground',
         variant === 'brand' && 'border-transparent bg-primary-soft text-primary-soft-foreground',
         variant === 'solid' && 'border-transparent bg-foreground text-background',

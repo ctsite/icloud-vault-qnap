@@ -181,7 +181,7 @@ export function UpdatesCard() {
         </p>
       )}
       {plan && plan.count > 0 && !(plan.count === 1 && plan.serviceBlocked) ? (
-        <div className="flex flex-wrap items-center gap-x-6 gap-y-3.5 rounded-b-xl border-t border-border bg-muted px-5 py-[18px] md:px-6">
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-3.5 rounded-b-2xl border-t border-border bg-muted px-5 py-[18px] md:px-6">
           <p className="min-w-0 flex-[1_1_420px] text-sm">
             {plan.count === 2
               ? t(

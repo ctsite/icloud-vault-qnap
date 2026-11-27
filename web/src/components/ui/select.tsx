@@ -6,7 +6,7 @@ import { cn } from '@/lib/utils'
 
 export const selectTriggerClass = cn(
   'w-full appearance-none border border-input bg-card pr-9 pl-3 text-left text-foreground',
-  'h-12 rounded-[10px] text-[16px] font-medium md:h-10 md:rounded-lg md:text-[14px]',
+  'h-12 rounded-[10px] text-[16px] font-medium md:h-10 md:text-[14px]',
   'disabled:cursor-not-allowed disabled:opacity-60 aria-invalid:border-st-err-dot',
 )
 

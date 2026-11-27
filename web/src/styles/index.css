@@ -50,6 +50,13 @@
   --shadow-1: 0 1px 2px rgba(15, 23, 25, 0.06), 0 1px 1px rgba(15, 23, 25, 0.04);
   --shadow-2: 0 6px 20px rgba(15, 23, 25, 0.1), 0 1px 3px rgba(15, 23, 25, 0.08);
   --shadow-3: 0 18px 50px rgba(15, 23, 25, 0.22), 0 2px 6px rgba(15, 23, 25, 0.1);
+  /*
+   * v3: the website's floating surfaces are glass; this page has nothing
+   * under them to see through, so they are the solid fallback of the same
+   * materials (the design's no-glass), with the same edge and shadow.
+   */
+  --surface-stroke: rgba(22, 26, 27, 0.1);
+  --surface-shadow: 0 24px 64px rgba(15, 23, 25, 0.26), 0 2px 6px rgba(15, 23, 25, 0.1);
   color-scheme: light;
 }
 
@@ -94,6 +101,8 @@
   --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
   --shadow-2: 0 8px 24px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.04);
   --shadow-3: 0 24px 60px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.05);
+  --surface-stroke: rgba(0, 0, 0, 0.55);
+  --surface-shadow: 0 28px 70px rgba(0, 0, 0, 0.66), 0 2px 6px rgba(0, 0, 0, 0.4);
   color-scheme: dark;
 }
 
@@ -119,6 +128,7 @@
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
   --color-scrim: var(--scrim);
+  --color-surface-stroke: var(--surface-stroke);
   --color-count-foreground: var(--count-foreground);
   --color-st-ok: var(--st-ok);
   --color-st-ok-bg: var(--st-ok-bg);
@@ -144,17 +154,18 @@
 
 @theme {
   --font-sans:
-    'Instrument Sans Variable', system-ui, -apple-system, 'PingFang TC', 'Noto Sans TC',
+    'Instrument Sans Variable', 'PingFang TC', 'Noto Sans TC', system-ui, -apple-system,
     'Microsoft JhengHei', sans-serif;
   --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
-  /* The eight type levels replace Tailwind's text-* scale. */
+  /* The type levels replace Tailwind's text-* scale (v3: the title level is 28/36). */
   --text-*: initial;
   --text-display: 32px;
   --text-display--line-height: 40px;
   --text-display--font-weight: 600;
-  --text-xl: 26px;
-  --text-xl--line-height: 34px;
+  --text-xl: 28px;
+  --text-xl--line-height: 36px;
+  --text-xl--letter-spacing: -0.01em;
   --text-xl--font-weight: 600;
   --text-lg: 20px;
   --text-lg--line-height: 28px;
@@ -172,9 +183,16 @@
   --text-micro--line-height: 16px;
   --text-micro--font-weight: 500;
 
-  --radius: 0.5rem;
+  /* v3: a step larger and concentric: controls 10, list rows 12, cards 16, menus 18, dialogs 24, buttons round. */
+  --radius-control: 10px;
+  --radius-row: 12px;
+  --radius-card: 16px;
+  --radius-pop: 18px;
+  --radius-sheet: 24px;
+  --radius: 0.625rem;
 
   --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* Elevation: only floating things have shadows; cards use a border. */
@@ -186,6 +204,13 @@
 }
 @utility shadow-e3 {
   box-shadow: var(--shadow-3);
+}
+/* Menus and dialogs: the solid surface of v3's thick material. */
+@utility surface-float {
+  border: 1px solid var(--surface-stroke);
+  background-color: var(--popover);
+  background-clip: padding-box;
+  box-shadow: var(--surface-shadow);
 }
 
 /* Machine strings only: file names, paths, tokens, URLs, checksums. */
