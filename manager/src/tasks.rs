@@ -511,7 +511,11 @@ fn replace(ctx: &mut Ctx, d: &Docker, old: Value, r: Replace) -> Fin {
     ctx.step("verify", "running");
     ctx.protocol_step("verify");
     ctx.log(msg!("Started the new container; waiting for its health check"));
-    let limit = ctx.file.params["healthTimeoutSeconds"].as_u64().unwrap_or_else(health_limit);
+    // The service's own limit for an upgrade it asked for (the tests' switch overrides both).
+    let limit = util::test_env("ICVQ_TEST_HEALTH_LIMIT")
+        .and_then(|v| v.parse().ok())
+        .or(ctx.file.params["healthTimeoutSeconds"].as_u64())
+        .unwrap_or(HEALTH_LIMIT);
     match wait_healthy(ctx, d, &id, limit, "verify") {
         Health::Passed(s) => {
             ctx.log(msg!("Passed the health check"));

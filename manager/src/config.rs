@@ -140,9 +140,11 @@ pub fn text_problem(input: &str) -> Option<Msg> {
     None
 }
 
-/// Where `path` really is (links followed), as a host path; for a folder that does not exist yet, its parent's real
-/// place and the name. `Err` with the message for the page.
+/// Where `path` really is (links followed), as a host path, and whether it exists. A folder that does not exist yet
+/// is placed under its nearest folder that does, which must be inside a shared folder (the install creates the rest).
+/// `Err` with the message for the page.
 pub fn resolve(path: &str) -> Result<(String, bool), Msg> {
+    let missing = || msg!("This folder does not exist, and neither does the folder above it");
     match fs::canonicalize(host(path)) {
         Ok(real) => {
             if !real.is_dir() {
@@ -151,13 +153,27 @@ pub fn resolve(path: &str) -> Result<(String, bool), Msg> {
             Ok((unhost(&real).ok_or_else(outside_share)?, true))
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            let (parent, name) = path.rsplit_once('/').unwrap_or(("", ""));
-            let missing = || msg!("This folder does not exist, and neither does the folder above it");
-            let parent_real = fs::canonicalize(host(if parent.is_empty() { "/" } else { parent })).map_err(|_| missing())?;
-            if !parent_real.is_dir() {
-                return Err(missing());
+            let mut rest: Vec<&str> = Vec::new();
+            let mut at = path;
+            loop {
+                let Some((parent, name)) = at.rsplit_once('/') else { return Err(missing()) };
+                rest.push(name);
+                at = if parent.is_empty() { "/" } else { parent };
+                match fs::canonicalize(host(at)) {
+                    Ok(r) if r.is_dir() => {
+                        let base = unhost(&r).ok_or_else(outside_share)?;
+                        // Only inside an existing shared folder: never a new shared folder or volume.
+                        if base.strip_prefix("/share/").is_none_or(|b| b.split('/').count() < 2) {
+                            return Err(missing());
+                        }
+                        rest.reverse();
+                        return Ok((format!("{base}/{}", rest.join("/")), false));
+                    }
+                    Ok(_) => return Err(missing()),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound && at != "/" => continue,
+                    Err(_) => return Err(missing()),
+                }
             }
-            Ok((format!("{}/{name}", unhost(&parent_real).ok_or_else(outside_share)?), false))
         }
         Err(_) => Err(msg!("Choose a folder")),
     }

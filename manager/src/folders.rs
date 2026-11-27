@@ -88,6 +88,10 @@ pub fn mkdir(path: &str) -> Result<Value, ApiError> {
     if fs::symlink_metadata(host(&norm)).is_ok() {
         return Err(bad_path(msg!("A folder with this name already exists")));
     }
+    let parent = norm.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+    if !fs::metadata(host(parent)).is_ok_and(|m| m.is_dir()) {
+        return Err(bad_path(msg!("This folder does not exist, and neither does the folder above it")));
+    }
     let (real, exists) = config::resolve(&norm).map_err(bad_path)?;
     if exists {
         return Err(bad_path(msg!("A folder with this name already exists")));
@@ -102,30 +106,39 @@ pub fn mkdir(path: &str) -> Result<Value, ApiError> {
     Ok(json!({ "path": norm }))
 }
 
-/// Creates the folders of a config that do not exist yet (their parents do), owned by the run-as user. Existing
-/// folders are left as they are: the service gives `/data` and `/cache` to the run-as user itself when it starts, and
-/// never changes the photo folders. Returns the folders created.
+/// Creates the folders of a config that do not exist yet (and the folders above them inside their shared folder),
+/// owned by the run-as user. Existing folders are left as they are: the service gives `/data` and `/cache` to the
+/// run-as user itself when it starts, and never changes the photo folders. Returns the folders created.
 pub fn prepare(config: &Config) -> Result<Vec<String>, (String, io::Error)> {
     let mut created = Vec::new();
     for (_, path) in config.folder_fields() {
-        let p = host(&path);
-        match fs::symlink_metadata(&p) {
-            Ok(_) => {
-                if !fs::metadata(&p).map_err(|e| (path.clone(), e))?.is_dir() {
-                    return Err((path.clone(), io::Error::new(io::ErrorKind::AlreadyExists, "not a folder")));
+        // The missing folders from the top down.
+        let mut todo = Vec::new();
+        let mut at = path.as_str();
+        while fs::symlink_metadata(host(at)).is_err() {
+            todo.push(at.to_string());
+            match at.rsplit_once('/') {
+                Some((parent, _)) if parent.len() > SHARE.len() => at = parent,
+                _ => break,
+            }
+        }
+        if todo.is_empty() && !fs::metadata(host(&path)).is_ok_and(|m| m.is_dir()) {
+            return Err((path.clone(), io::Error::new(io::ErrorKind::AlreadyExists, "not a folder")));
+        }
+        for dir in todo.into_iter().rev() {
+            let p = host(&dir);
+            match fs::DirBuilder::new().mode(0o755).create(&p) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err((dir.clone(), e)),
+            }
+            if let Err(e) = std::os::unix::fs::chown(&p, Some(config.user.uid), Some(config.user.gid)) {
+                // Only root may give a folder away; the tests run as someone else.
+                if !(cfg!(debug_assertions) && e.kind() == io::ErrorKind::PermissionDenied) {
+                    return Err((dir.clone(), e));
                 }
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                fs::DirBuilder::new().mode(0o755).create(&p).map_err(|e| (path.clone(), e))?;
-                if let Err(e) = std::os::unix::fs::chown(&p, Some(config.user.uid), Some(config.user.gid)) {
-                    // Only root may give a folder away; the tests run as someone else.
-                    if !(cfg!(debug_assertions) && e.kind() == io::ErrorKind::PermissionDenied) {
-                        return Err((path.clone(), e));
-                    }
-                }
-                created.push(path.clone());
-            }
-            Err(e) => return Err((path.clone(), e)),
+            created.push(dir);
         }
     }
     Ok(created)
