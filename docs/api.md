@@ -144,7 +144,7 @@ was.
 | `folders.data` | Mounted at `/data`. Folder rules below. |
 | `folders.cache` | Mounted at `/cache`. Folder rules below. |
 | `folders.photos` | 1 to 8 entries. `host`: folder rules below. `container`: `/icloud` or `/icloud<n>` (`n` 2–99), unique. The page gives the first `/icloud` and each added one the lowest free `/icloud<n>`; a path never changes once the container uses it, because the service's backup folders are stored as container paths. The manager sets `ICV_BACKUP_ROOTS` to the container paths joined with `:`. |
-| `port` | 1024–65535. The NAS port, published to the same port in the container; the manager sets `ICV_HTTP_PORT` to it, so the service's own port setting follows (System settings shows it as set by the package). |
+| `port` | 1024–65535. The NAS port, published to the same port in the container; the manager sets `ICV_HTTP_PORT` to it, so the service's own port setting follows (its website's **System › Network and HTTPS** shows it as set by the package). |
 | `user` | A QTS user from `GET /nas/users`. The manager sets `PUID` and `PGID` to `uid` and `gid`; the service makes `/data` and `/cache` belong to them and writes the backed-up photos as that user. `uid` 0 (`admin`) keeps root and is allowed with a warning. |
 
 Folder rules (checked by the page while typing and by the manager on every

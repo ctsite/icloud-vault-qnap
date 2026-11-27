@@ -4,7 +4,7 @@ A QNAP app (QPKG) that installs and manages [Vault for iCloud](https://github.co
 
 > **Not affiliated with Apple or QNAP.** This is an independent project. It is not affiliated with, endorsed by or sponsored by Apple Inc. or QNAP Systems, Inc. iCloud is a trademark of Apple Inc., registered in the U.S. and other countries. QNAP and QTS are trademarks of QNAP Systems, Inc.
 
-Vault for iCloud is a self-hosted Docker service that backs up the photos of one or more iCloud accounts and serves them as a web album. This package is only a way to run that service on a QNAP NAS; the service itself works the same anywhere Docker runs, and everything about photos, iCloud accounts and users is on its own website ([its documentation](https://github.com/ctsite/icloud-vault#documentation)).
+Vault for iCloud is a self-hosted Docker service that backs up the photos (and, if you like, the iCloud Drive files) of one or more iCloud accounts and serves them as a web album. This package is only a way to run that service on a QNAP NAS; the service itself works the same anywhere Docker runs, and everything about photos, iCloud accounts and users is on its own website ([its documentation](https://github.com/ctsite/icloud-vault#documentation)).
 
 ## What the package does
 
