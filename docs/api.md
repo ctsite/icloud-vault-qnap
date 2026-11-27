@@ -130,8 +130,8 @@ was.
     "data": "/share/Container/icloud-vault/data",
     "cache": "/share/Container/icloud-vault/cache",
     "photos": [
-      { "host": "/share/Photos/iCloud", "container": "/photos" },
-      { "host": "/share/Archive/iCloud", "container": "/photos2" }
+      { "host": "/share/Photos/iCloud", "container": "/icloud" },
+      { "host": "/share/Archive/iCloud", "container": "/icloud2" }
     ]
   },
   "port": 8484,
@@ -143,7 +143,7 @@ was.
 | --- | --- |
 | `folders.data` | Mounted at `/data`. Folder rules below. |
 | `folders.cache` | Mounted at `/cache`. Folder rules below. |
-| `folders.photos` | 1 to 8 entries. `host`: folder rules below. `container`: `/photos` or `/photos<n>` (`n` 2–99), unique. The page gives the first `/photos` and each added one the lowest free `/photos<n>`; a path never changes once the container uses it, because the service's backup folders are stored as container paths. The manager sets `ICV_PHOTO_ROOTS` to the container paths joined with `:`. |
+| `folders.photos` | 1 to 8 entries. `host`: folder rules below. `container`: `/icloud` or `/icloud<n>` (`n` 2–99), unique. The page gives the first `/icloud` and each added one the lowest free `/icloud<n>`; a path never changes once the container uses it, because the service's backup folders are stored as container paths. The manager sets `ICV_BACKUP_ROOTS` to the container paths joined with `:`. |
 | `port` | 1024–65535. The NAS port, published to the same port in the container; the manager sets `ICV_HTTP_PORT` to it, so the service's own port setting follows (System settings shows it as set by the package). |
 | `user` | A QTS user from `GET /nas/users`. The manager sets `PUID` and `PGID` to `uid` and `gid`; the service makes `/data` and `/cache` belong to them and writes the backed-up photos as that user. `uid` 0 (`admin`) keeps root and is allowed with a warning. |
 
@@ -402,7 +402,7 @@ Not installed (no container with the package's label):
 - `job`: the job that is running or waiting (any kind, any origin), without
   its log, or `null`. The page opens it.
 - `defaults`: what the wizard starts from: `/share/Container/icloud-vault/data`,
-  `…/cache`, `/share/Container/icloud-vault/photos` (or the folders of the
+  `…/cache`, `/share/Container/icloud-vault/icloud` (or the folders of the
   largest volume when `Container` does not exist), port 8484 (or the next free
   one) and the first user that is not `admin`.
 - `previous`: the config the manager kept from the last container that went

@@ -249,12 +249,12 @@ pub fn folder_problems(config: &mut Config, disk: bool) -> Fields {
     problems
 }
 
-/// The container paths of the photo folders: `/photos`, `/photos<n>` (2–99), each once.
+/// The container paths of the photo folders: `/icloud`, `/icloud<n>` (2–99), each once.
 fn photo_mount_ok(p: &str) -> bool {
-    if p == "/photos" {
+    if p == "/icloud" {
         return true;
     }
-    p.strip_prefix("/photos")
+    p.strip_prefix("/icloud")
         .and_then(|n| (!n.starts_with('0')).then(|| n.parse::<u32>().ok()).flatten())
         .is_some_and(|n| (2..=99).contains(&n))
 }
@@ -385,7 +385,7 @@ pub fn defaults(port_free: impl Fn(u16) -> Option<Msg>) -> Config {
         folders: Folders {
             data: format!("{base}/data"),
             cache: format!("{base}/cache"),
-            photos: vec![PhotoFolder { host: format!("{base}/photos"), container: "/photos".into() }],
+            photos: vec![PhotoFolder { host: format!("{base}/icloud"), container: "/icloud".into() }],
         },
         port,
         user: user.map(|u| UserRef { name: u.name.clone(), uid: u.uid, gid: u.gid }).unwrap_or(UserRef {
@@ -448,7 +448,7 @@ pub fn create_body(m: &Make) -> Value {
             format!("PUID={}", c.user.uid),
             format!("PGID={}", c.user.gid),
             format!("TZ={}", sys::timezone()),
-            format!("ICV_PHOTO_ROOTS={}", roots.join(":")),
+            format!("ICV_BACKUP_ROOTS={}", roots.join(":")),
             format!("ICV_HTTP_PORT={}", c.port),
             format!("ICV_QPKG_MANAGER_URL={}", m.manager_url),
             format!("ICV_QPKG_TOKEN={}", m.token),
@@ -508,8 +508,8 @@ mod tests {
                 data: "/share/Container/icloud-vault/data".into(),
                 cache: "/share/Container/icloud-vault/cache".into(),
                 photos: vec![
-                    PhotoFolder { host: "/share/Photos/iCloud".into(), container: "/photos".into() },
-                    PhotoFolder { host: "/share/Archive/iCloud".into(), container: "/photos2".into() },
+                    PhotoFolder { host: "/share/Photos/iCloud".into(), container: "/icloud".into() },
+                    PhotoFolder { host: "/share/Archive/iCloud".into(), container: "/icloud2".into() },
                 ],
             },
             port: 8484,
@@ -553,10 +553,10 @@ mod tests {
 
     #[test]
     fn photo_mounts() {
-        assert!(photo_mount_ok("/photos"));
-        assert!(photo_mount_ok("/photos2"));
-        assert!(photo_mount_ok("/photos99"));
-        for bad in ["/photos1", "/photos100", "/photos02", "/data", "/photos/x", "/photosx"] {
+        assert!(photo_mount_ok("/icloud"));
+        assert!(photo_mount_ok("/icloud2"));
+        assert!(photo_mount_ok("/icloud99"));
+        for bad in ["/icloud1", "/icloud100", "/icloud02", "/data", "/icloud/x", "/icloudx", "/photos", "/photos2"] {
             assert!(!photo_mount_ok(bad), "{bad}");
         }
     }
@@ -573,14 +573,15 @@ mod tests {
         });
         let env: Vec<&str> = body["Env"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
         assert!(env.contains(&"PUID=1001") && env.contains(&"PGID=100"));
-        assert!(env.contains(&"ICV_PHOTO_ROOTS=/photos:/photos2"));
+        assert!(env.contains(&"ICV_BACKUP_ROOTS=/icloud:/icloud2"));
+        assert!(!env.iter().any(|e| e.starts_with("ICV_PHOTO_ROOTS=")));
         assert!(env.contains(&"ICV_HTTP_PORT=8484"));
         assert!(env.contains(&"ICV_QPKG_TOKEN=t0k"));
         assert_eq!(body["HostConfig"]["PortBindings"]["8484/tcp"][0]["HostPort"], "8484");
         assert_eq!(body["HostConfig"]["RestartPolicy"]["Name"], "unless-stopped");
         assert_eq!(body["HostConfig"]["Memory"], 4_000_000_000u64);
         assert!(body["HostConfig"].get("NanoCpus").is_none());
-        assert_eq!(body["HostConfig"]["Mounts"][3]["Target"], "/photos2");
+        assert_eq!(body["HostConfig"]["Mounts"][3]["Target"], "/icloud2");
         assert_eq!(body["StopTimeout"], 60);
         let inspect = json!({ "Config": { "Labels": body["Labels"], "Env": body["Env"] } });
         assert_eq!(config_of(&inspect), Some(c));

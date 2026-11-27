@@ -156,6 +156,7 @@ fn installs_the_container() {
     let d = &v["data"];
     assert_eq!(d["installed"], false);
     assert_eq!(d["defaults"]["folders"]["data"], "/share/Container/icloud-vault/data");
+    assert_eq!(d["defaults"]["folders"]["photos"], json!([{ "host": "/share/Container/icloud-vault/icloud", "container": "/icloud" }]));
     assert_eq!(d["defaults"]["user"]["name"], "photos");
     assert_eq!(d["defaults"]["port"], 8484);
     assert_eq!(d["image"]["reference"], "ghcr.io/ctsite/icloud-vault:0.1.0");
@@ -180,7 +181,7 @@ fn installs_the_container() {
 
     let body = &env.docker.creates()[0];
     let env_list: Vec<&str> = body["Env"].as_array().unwrap().iter().map(|e| e.as_str().unwrap()).collect();
-    for e in ["PUID=1001", "PGID=100", "TZ=Asia/Taipei", "ICV_PHOTO_ROOTS=/photos", "ICV_HTTP_PORT=8484"] {
+    for e in ["PUID=1001", "PGID=100", "TZ=Asia/Taipei", "ICV_BACKUP_ROOTS=/icloud", "ICV_HTTP_PORT=8484"] {
         assert!(env_list.contains(&e), "{e} in {env_list:?}");
     }
     assert!(env_list.contains(&"ICV_QPKG_MANAGER_URL=http://172.29.0.1:8080/IcloudVault/api/service/v1"), "{env_list:?}");

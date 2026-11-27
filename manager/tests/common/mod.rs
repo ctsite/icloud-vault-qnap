@@ -942,7 +942,7 @@ impl Env {
             "folders": {
                 "data": "/share/Container/icloud-vault/data",
                 "cache": "/share/Container/icloud-vault/cache",
-                "photos": [{ "host": "/share/Photos/iCloud", "container": "/photos" }],
+                "photos": [{ "host": "/share/Photos/iCloud", "container": "/icloud" }],
             },
             "port": 8484,
             "user": { "name": "photos", "uid": 0, "gid": 0 },
