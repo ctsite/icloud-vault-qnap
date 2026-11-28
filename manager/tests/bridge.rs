@@ -5,7 +5,8 @@
 //!
 //!   ICVQ_BRIDGE_PORT=4191 cargo test --test bridge -- --ignored --nocapture
 //!
-//! A browser has no QTS session, so the bridge signs every request in as `admin`.
+//! A browser has no QTS session, so the bridge signs every request in as `admin`. On the home network a device
+//! answers at 192.168.1.40; the tests play the service's side of the protocol through flag files (see `flags`).
 
 mod common;
 
@@ -112,24 +113,39 @@ fn serve_the_page() {
     env.docker.offer(&format!("{REPO}@{DIGEST_A}"), Image::good("0.1.5").schema(5));
     env.docker.offer(&format!("{REPO}@{DIGEST_B}"), Image::good("0.1.6").schema(6).health(Health::Exit(1, Duration::from_millis(300))));
     env.release_service("0.1.5", DIGEST_A, None);
+    env.lan_device("192.168.1.40", "a4:83:e7:12:9c:01");
     let listener = TcpListener::bind(("127.0.0.1", port)).expect("the port");
     println!("bridge: http://127.0.0.1:{port}/IcloudVault/");
-    // The tests switch to the next release through this path.
-    let next = env.clone();
+    // The tests act through these paths: GitHub offers the next release, or the website asks for other ports (and
+    // goes on a second later, once it has paused its syncs).
+    let flags = env.clone();
     std::thread::spawn(move || {
-        let flag = next.dir.join("next-release");
+        let next = flags.dir.join("next-release");
+        let ports = flags.dir.join("ask-ports");
         loop {
-            if flag.exists() {
-                let _ = std::fs::remove_file(&flag);
-                next.release_service("0.1.6", DIGEST_B, None);
+            if next.exists() {
+                let _ = std::fs::remove_file(&next);
+                flags.release_service("0.1.6", DIGEST_B, None);
+            }
+            if let Ok(text) = std::fs::read_to_string(&ports) {
+                let _ = std::fs::remove_file(&ports);
+                let asked: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+                let token = flags.token();
+                let body = json!({ "id": "p1", "httpPort": asked["httpPort"], "httpsPort": asked["httpsPort"],
+                                   "healthTimeoutSeconds": 120, "stopTimeoutSeconds": 90 });
+                let (status, v) = flags.service(&token, "POST", "/network/ports", Some(body));
+                println!("bridge: asked for ports: {status} {v}");
+                std::thread::sleep(Duration::from_secs(1));
+                let (status, v) = flags.service(&token, "POST", "/network/ports/p1/proceed", Some(json!({})));
+                println!("bridge: proceeded: {status} {v}");
             }
             std::thread::sleep(Duration::from_millis(100));
         }
     });
-    println!("bridge: next release flag {}", env.dir.join("next-release").display());
+    println!("bridge: flags in {}", env.dir.display());
     let _ = std::fs::write(
         std::env::temp_dir().join(format!("icvq-bridge-{port}.json")),
-        json!({ "next": env.dir.join("next-release") }).to_string(),
+        json!({ "next": env.dir.join("next-release"), "ports": env.dir.join("ask-ports") }).to_string(),
     );
     for stream in listener.incoming().flatten() {
         let env = env.clone();

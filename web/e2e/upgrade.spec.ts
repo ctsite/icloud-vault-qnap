@@ -48,7 +48,7 @@ test('upgrades the service alone and says when it was back', async ({ page, tr }
   await page.getByRole('button', { name: tr('Upgrade the service') }).click()
   await expect(
     page.getByRole('heading', {
-      name: tr('Upgrading the service to {version}', { version: '1.4.0' }),
+      name: tr('Upgrading to {version}', { version: '1.4.0' }),
     }),
   ).toBeVisible()
   await expect(page.getByRole('list', { name: tr('Steps') })).toBeVisible()
@@ -95,7 +95,7 @@ test('switches back when the new version runs out of memory, and tries again', a
   await expect(page).not.toHaveURL(first)
   await expect(
     page.getByRole('heading', {
-      name: tr('Upgrading the service to {version}', { version: '1.4.0' }),
+      name: tr('Upgrading to {version}', { version: '1.4.0' }),
     }),
   ).toBeVisible()
 })
@@ -109,7 +109,7 @@ test('says nothing changed when the image cannot be downloaded', async ({ page, 
     slow,
   )
   await expect(alert).toContainText(
-    tr('Nothing changed: the service kept running {version}.', { version: '1.3.2' }),
+    tr('Nothing changed: Vault for iCloud kept running {version}.', { version: '1.3.2' }),
   )
 })
 

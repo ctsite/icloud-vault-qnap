@@ -138,6 +138,12 @@ export async function expectTouchTargets(page: Page) {
     for (const control of controls) {
       const box = control.getBoundingClientRect()
       if (box.width === 0 || box.height === 0 || control.closest('[aria-hidden="true"]')) continue
+      // A radio or checkbox inside its label: the whole label is what a finger presses.
+      const label = control instanceof HTMLInputElement ? control.closest('label') : null
+      if (label) {
+        const area = label.getBoundingClientRect()
+        if (area.width >= 44 && area.height >= 44) continue
+      }
       if (box.height < 44 || box.width < 44) {
         const name = control.getAttribute('aria-label') ?? control.textContent.trim()
         out.push(

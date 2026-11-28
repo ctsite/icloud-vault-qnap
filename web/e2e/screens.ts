@@ -30,7 +30,6 @@ export const screens: Screen[] = [
     ready: async (page, tr) => {
       await expect(page.getByText('7KQ2-RM9X-HN3S', { exact: true })).toBeVisible()
       await expect(page.getByRole('button', { name: tr('Upgrade everything') })).toBeVisible()
-      await expect(page.getByText('first-run setup code: 7KQ2-RM9X-HN3S')).toBeVisible()
     },
   },
   {
@@ -137,14 +136,68 @@ export const screens: Screen[] = [
       ).toBeVisible()
     },
   },
-  // The install wizard
+  {
+    name: 'status-own-fixed',
+    hash: '',
+    scenario: 'ready',
+    tweaks: ['own-fixed'],
+    ready: async (page, tr) => {
+      await expect(page.getByRole('link', { name: tr('Open Vault for iCloud') })).toHaveAttribute(
+        'href',
+        'http://192.168.1.50',
+      )
+    },
+  },
+  {
+    name: 'status-own-dhcp',
+    hash: '',
+    scenario: 'ready',
+    tweaks: ['own-dhcp'],
+    ready: async (page, tr) => {
+      await expect(page.getByRole('link', { name: tr('Open Vault for iCloud') })).toHaveAttribute(
+        'href',
+        'http://192.168.1.57',
+      )
+    },
+  },
+  {
+    name: 'status-moved',
+    hash: '',
+    scenario: 'ready',
+    tweaks: ['moved'],
+    ready: async (page, tr) => {
+      await expect(page.getByText(tr('The router changed the address'))).toBeVisible()
+    },
+  },
+  {
+    name: 'status-mapped',
+    hash: '',
+    scenario: 'ready',
+    tweaks: ['mapped', 'more-folders'],
+    ready: async (page) => {
+      await expect(page.getByText('/share/Web/certs/photos.example.com').first()).toBeVisible()
+    },
+  },
+  {
+    name: 'status-stop-confirm',
+    hash: '',
+    scenario: 'ready',
+    tweaks: [],
+    ready: async (page, tr) => {
+      await page.getByRole('button', { name: tr('Stop'), exact: true }).click()
+      await expect(
+        page.getByRole('alertdialog', { name: tr('Stop Vault for iCloud?') }),
+      ).toBeVisible()
+    },
+  },
+  // The install
   {
     name: 'wizard-folders',
     hash: '',
     scenario: 'fresh',
     tweaks: [],
     ready: async (page, tr) => {
-      await expect(heading(page, tr('Install Vault for iCloud'))).toBeVisible()
+      await expect(heading(page, tr('Where things go on the NAS'))).toBeVisible()
     },
   },
   {
@@ -155,7 +208,7 @@ export const screens: Screen[] = [
     ready: async (page, tr) => {
       await page
         .getByRole('button', {
-          name: tr('Choose folder: {label}', { label: tr('Photo folder {number}', { number: 1 }) }),
+          name: tr('Choose folder: {label}', { label: tr('Backup folder') }),
         })
         .click()
       await expect(
@@ -169,10 +222,11 @@ export const screens: Screen[] = [
     scenario: 'fresh',
     tweaks: [],
     ready: async (page, tr) => {
-      await page.getByRole('textbox', { name: `${tr('Data')} /data` }).fill('/etc/config')
+      await page.getByRole('textbox', { name: tr('Data'), exact: true }).fill('/etc/config')
       await page
-        .getByRole('textbox', { name: `${tr('Cache')} /cache` })
+        .getByRole('textbox', { name: tr('Cache'), exact: true })
         .fill('/share/Photos/iCloud/cache')
+      await page.getByRole('combobox', { name: tr('Run as') }).selectOption('admin')
       await page.getByRole('button', { name: tr('Next') }).click()
       await expect(
         page.getByText(tr('Only folders under {path} can be used', { path: '/share' })),
@@ -180,13 +234,33 @@ export const screens: Screen[] = [
     },
   },
   {
-    name: 'wizard-port-user',
+    name: 'wizard-more-folders',
+    hash: '',
+    scenario: 'fresh',
+    tweaks: [],
+    ready: async (page, tr) => {
+      await page
+        .getByRole('textbox', { name: tr('HTTPS certificate folder'), exact: true })
+        .fill('/share/Web/certs/photos.example.com')
+      await page.getByRole('button', { name: tr('Add another folder') }).click()
+      await page.getByRole('button', { name: tr('Open {name}', { name: 'Public' }) }).click()
+      await page.getByRole('button', { name: 'scan-inbox', exact: true }).click()
+      await page
+        .getByRole('button', { name: tr('Choose “{name}”', { name: 'scan-inbox' }) })
+        .click()
+      await expect(
+        page.getByRole('textbox', { name: tr('Place inside Vault for iCloud') }),
+      ).toHaveValue('/mnt/scan-inbox')
+    },
+  },
+  {
+    name: 'wizard-network',
     hash: '',
     scenario: 'fresh',
     tweaks: [],
     ready: async (page, tr) => {
       await page.getByRole('button', { name: tr('Next') }).click()
-      await expect(page.getByText(tr('This port is free'))).toBeVisible()
+      await expect(page.getByText(tr('This port is free')).nth(1)).toBeVisible()
     },
   },
   {
@@ -196,9 +270,63 @@ export const screens: Screen[] = [
     tweaks: [],
     ready: async (page, tr) => {
       await page.getByRole('button', { name: tr('Next') }).click()
-      await page.getByRole('textbox', { name: tr('Port on the NAS') }).fill('8080')
-      await page.getByRole('combobox', { name: tr('Run as') }).selectOption('admin')
-      await expect(page.getByText(tr('QTS uses this port'))).toBeVisible()
+      await page.getByRole('textbox', { name: tr('Website: port on the NAS') }).fill('8080')
+      await expect(
+        page.getByText(tr("QTS's own pages use this port. Choose another one.")),
+      ).toBeVisible()
+    },
+  },
+  {
+    name: 'wizard-own-dhcp',
+    hash: '',
+    scenario: 'fresh',
+    tweaks: [],
+    ready: async (page, tr) => {
+      await page.getByRole('button', { name: tr('Next') }).click()
+      await page.getByRole('radio', { name: tr('Use its own address') }).check()
+      await expect(page.getByRole('radio', { name: tr('Automatic (DHCP)') })).toBeChecked()
+    },
+  },
+  {
+    name: 'wizard-own-fixed',
+    hash: '',
+    scenario: 'fresh',
+    tweaks: [],
+    ready: async (page, tr) => {
+      await page.getByRole('button', { name: tr('Next') }).click()
+      await page.getByRole('radio', { name: tr('Use its own address') }).check()
+      await page.getByRole('radio', { name: tr('Fixed address') }).check()
+      await page.locator('input[id$="-ip"]').fill('192.168.1.50')
+      await expect(page.getByText(tr('No device is using this address right now'))).toBeVisible()
+    },
+  },
+  {
+    name: 'wizard-own-taken',
+    hash: '',
+    scenario: 'fresh',
+    tweaks: [],
+    ready: async (page, tr) => {
+      await page.getByRole('button', { name: tr('Next') }).click()
+      await page.getByRole('radio', { name: tr('Use its own address') }).check()
+      await page.getByRole('radio', { name: tr('Fixed address') }).check()
+      await page.locator('input[id$="-ip"]').fill('192.168.1.40')
+      await expect(page.getByRole('button', { name: tr('Check again') })).toBeVisible()
+    },
+  },
+  {
+    name: 'wizard-no-networks',
+    hash: '',
+    scenario: 'fresh',
+    tweaks: ['no-networks'],
+    ready: async (page, tr) => {
+      await page.getByRole('button', { name: tr('Next') }).click()
+      await expect(
+        page.getByText(
+          tr(
+            'The NAS has no virtual switch on a physical network for an own address. Check Network & Virtual Switch in QTS.',
+          ),
+        ),
+      ).toBeVisible()
     },
   },
   {
@@ -208,9 +336,24 @@ export const screens: Screen[] = [
     tweaks: [],
     ready: async (page, tr) => {
       await page.getByRole('button', { name: tr('Next') }).click()
-      await expect(page.getByText(tr('This port is free'))).toBeVisible()
+      await expect(page.getByText(tr('This port is free')).nth(1)).toBeVisible()
       await page.getByRole('button', { name: tr('Next') }).click()
-      await expect(page.getByRole('button', { name: tr('Create and start') })).toBeVisible()
+      await expect(page.getByRole('button', { name: tr('Install and start') })).toBeVisible()
+    },
+  },
+  {
+    name: 'wizard-summary-own',
+    hash: '',
+    scenario: 'fresh',
+    tweaks: [],
+    ready: async (page, tr) => {
+      await page.getByRole('button', { name: tr('Next') }).click()
+      await page.getByRole('radio', { name: tr('Use its own address') }).check()
+      await page.getByRole('radio', { name: tr('Fixed address') }).check()
+      await page.locator('input[id$="-ip"]').fill('192.168.1.50')
+      await expect(page.getByText(tr('No device is using this address right now'))).toBeVisible()
+      await page.getByRole('button', { name: tr('Next') }).click()
+      await expect(page.getByRole('button', { name: tr('Install and start') })).toBeVisible()
     },
   },
   {
@@ -223,9 +366,7 @@ export const screens: Screen[] = [
         page.getByText(
           tr(
             'This folder already holds Vault for iCloud data (version {version}); the new container continues with it',
-            {
-              version: '1.3.2',
-            },
+            { version: '1.3.2' },
           ),
         ),
       ).toBeVisible()
@@ -237,7 +378,27 @@ export const screens: Screen[] = [
     scenario: 'fresh',
     tweaks: ['job-installing'],
     ready: async (page, tr) => {
-      await expect(heading(page, tr('Installing Vault for iCloud'))).toBeVisible()
+      await expect(
+        heading(page, tr('Installing Vault for iCloud {version}', { version: '1.3.2' })),
+      ).toBeVisible()
+    },
+  },
+  {
+    name: 'install-dhcp',
+    hash: job,
+    scenario: 'fresh',
+    tweaks: ['job-install-dhcp'],
+    ready: async (page, tr) => {
+      await expect(page.getByText(tr('Get an address from the router')).first()).toBeVisible()
+    },
+  },
+  {
+    name: 'install-no-address',
+    hash: job,
+    scenario: 'fresh',
+    tweaks: ['job-install-no-address'],
+    ready: async (page, tr) => {
+      await expect(page.getByText(tr('The router gave no address')).first()).toBeVisible()
     },
   },
   {
@@ -247,9 +408,10 @@ export const screens: Screen[] = [
     tweaks: ['job-install-failed'],
     ready: async (page, tr) => {
       await expect(
-        page.getByText(tr('Something else on the NAS took the port in the meantime.'), {
-          exact: false,
-        }),
+        page.getByText(
+          tr('Something else on the NAS took port {port} in the meantime.', { port: 8484 }),
+          { exact: false },
+        ),
       ).toBeVisible()
     },
   },
@@ -331,7 +493,7 @@ export const screens: Screen[] = [
     ready: async (page, tr) => {
       await expect(
         page.getByText(
-          tr('Nothing changed: the service kept running {version}.', { version: '1.3.2' }),
+          tr('Nothing changed: Vault for iCloud kept running {version}.', { version: '1.3.2' }),
           { exact: false },
         ),
       ).toBeVisible()
@@ -389,21 +551,42 @@ export const screens: Screen[] = [
     hash: '#/settings',
     scenario: 'ready',
     tweaks: [],
-    ready: async (page) => {
-      await expect(page.getByText("Ming's iCloud: sync finished, 50 new items")).toBeVisible()
+    ready: async (page, tr) => {
+      await expect(heading(page, tr('Settings'))).toBeVisible()
+      await expect(page.getByText('/share/Photos/iCloud').first()).toBeVisible()
     },
   },
   {
-    name: 'settings-changed',
+    name: 'settings-address',
     hash: '#/settings',
     scenario: 'ready',
     tweaks: [],
     ready: async (page, tr) => {
-      await page.getByRole('textbox', { name: tr('Port on the NAS') }).fill('8090')
-      await expect(page.getByText(tr('This port is free'))).toBeVisible()
-      await expect(
-        page.getByText(tr('Apply {count} changes?', { count: 1 }).replace(/changes\?$/, 'change?')),
-      ).toBeVisible()
+      await page
+        .getByRole('button', { name: tr('Edit: {name}', { name: tr("The website's address") }) })
+        .click()
+      await page.getByRole('radio', { name: tr('Use its own address') }).check()
+      await page.getByRole('radio', { name: tr('Fixed address') }).check()
+      await page.locator('input[id$="-ip"]').fill('192.168.1.50')
+      await expect(page.getByText(tr('No device is using this address right now'))).toBeVisible()
+      await expect(page.getByRole('button', { name: tr('Apply the changes') })).toBeVisible()
+    },
+  },
+  {
+    name: 'settings-confirm',
+    hash: '#/settings',
+    scenario: 'ready',
+    tweaks: [],
+    ready: async (page, tr) => {
+      await page
+        .getByRole('button', { name: tr('Edit: {name}', { name: tr("The website's address") }) })
+        .click()
+      await page.getByRole('radio', { name: tr('Use its own address') }).check()
+      await page.getByRole('radio', { name: tr('Fixed address') }).check()
+      await page.locator('input[id$="-ip"]').fill('192.168.1.50')
+      await expect(page.getByText(tr('No device is using this address right now'))).toBeVisible()
+      await page.getByRole('button', { name: tr('Apply the changes') }).click()
+      await expect(page.getByRole('alertdialog')).toBeVisible()
     },
   },
   {
@@ -412,36 +595,40 @@ export const screens: Screen[] = [
     scenario: 'ready',
     tweaks: ['port-8090-taken'],
     ready: async (page, tr) => {
-      await page.getByRole('textbox', { name: tr('Port on the NAS') }).fill('8090')
-      await expect(
-        page.getByText(tr('Another container uses this port ({name})', { name: 'media-server' })),
-      ).toBeVisible()
-    },
-  },
-  {
-    name: 'settings-errors-only',
-    hash: '#/settings',
-    scenario: 'ready',
-    tweaks: [],
-    ready: async (page, tr) => {
-      await page.getByRole('radio', { name: tr('Errors only') }).click()
+      await page
+        .getByRole('button', { name: tr('Edit: {name}', { name: tr('Port mapping') }) })
+        .click()
+      await page.getByRole('textbox', { name: tr('Website: port on the NAS') }).fill('8090')
       await expect(
         page.getByText(
-          "Dad's iCloud: 5 failures in a row; syncing paused, administrators notified",
+          tr('The container {name} uses this port. Choose another one.', { name: 'media-server' }),
         ),
       ).toBeVisible()
-      await expect(page.getByText('Database schema is up to date')).toHaveCount(0)
     },
   },
   {
-    name: 'settings-stop-confirm',
+    name: 'settings-own',
+    hash: '#/settings',
+    scenario: 'ready',
+    tweaks: ['own-dhcp', 'more-folders'],
+    ready: async (page) => {
+      await expect(page.getByText('/mnt/scan-inbox').first()).toBeVisible()
+    },
+  },
+  {
+    name: 'settings-folders',
     hash: '#/settings',
     scenario: 'ready',
     tweaks: [],
     ready: async (page, tr) => {
-      await page.getByRole('button', { name: tr('Stop'), exact: true }).click()
+      await page.getByRole('button', { name: tr('Edit: {name}', { name: tr('Cache') }) }).click()
+      await page
+        .getByRole('textbox', { name: tr('Cache'), exact: true })
+        .fill('/share/Container/cache')
+      await page.getByRole('button', { name: tr('Add another folder') }).click()
+      // The folder browser: beside the fields when wide, over them on a phone.
       await expect(
-        page.getByRole('alertdialog', { name: tr('Stop Vault for iCloud?') }),
+        page.getByRole('button', { name: tr('Open {name}', { name: 'Public' }) }),
       ).toBeVisible()
     },
   },
@@ -457,13 +644,48 @@ export const screens: Screen[] = [
       ).toBeVisible()
     },
   },
+  // The log
+  {
+    name: 'log',
+    hash: '#/log',
+    scenario: 'ready',
+    tweaks: [],
+    ready: async (page) => {
+      await expect(page.getByText("Ming's iCloud: sync finished, 50 new items")).toBeVisible()
+    },
+  },
+  {
+    name: 'log-errors-only',
+    hash: '#/log',
+    scenario: 'ready',
+    tweaks: [],
+    ready: async (page, tr) => {
+      await page.getByRole('radio', { name: tr('Errors only') }).click()
+      await expect(
+        page.getByText(
+          "Dad's iCloud: 5 failures in a row; syncing paused, administrators notified",
+        ),
+      ).toBeVisible()
+      await expect(page.getByText('Database schema is up to date')).toHaveCount(0)
+    },
+  },
+  // Applying changes
   {
     name: 'apply-running',
     hash: job,
     scenario: 'ready',
     tweaks: ['job-applying'],
     ready: async (page, tr) => {
-      await expect(heading(page, tr('Applying the new settings'))).toBeVisible()
+      await expect(heading(page, tr('Applying the changes'))).toBeVisible()
+    },
+  },
+  {
+    name: 'apply-done',
+    hash: job,
+    scenario: 'ready',
+    tweaks: ['job-apply-done'],
+    ready: async (page, tr) => {
+      await expect(heading(page, tr('The changes are applied'))).toBeVisible()
     },
   },
   {
@@ -473,8 +695,26 @@ export const screens: Screen[] = [
     tweaks: ['job-apply-rolled-back'],
     ready: async (page, tr) => {
       await expect(
-        page.getByText(tr("The new settings didn't work; the previous ones are back")),
+        page.getByText(tr("The changes weren't applied; the previous settings are back")),
       ).toBeVisible()
+    },
+  },
+  {
+    name: 'apply-taken',
+    hash: job,
+    scenario: 'ready',
+    tweaks: ['job-apply-taken'],
+    ready: async (page, tr) => {
+      await expect(page.getByRole('link', { name: tr('Choose another address') })).toBeVisible()
+    },
+  },
+  {
+    name: 'ports-running',
+    hash: job,
+    scenario: 'ready',
+    tweaks: ['job-ports'],
+    ready: async (page, tr) => {
+      await expect(heading(page, tr('Changing the ports'))).toBeVisible()
     },
   },
   // Page-wide states
@@ -537,6 +777,7 @@ const failures: [kind: string, scenario: Scenario, reasons: string[]][] = [
     [
       'download_failed',
       'disk_full',
+      'network_missing',
       'folder_unwritable',
       'health_timeout',
       'out_of_memory',
@@ -550,8 +791,16 @@ const failures: [kind: string, scenario: Scenario, reasons: string[]][] = [
   [
     'apply',
     'ready',
-    ['folder_unwritable', 'port_in_use', 'out_of_memory', 'exited', 'docker_error'],
+    [
+      'folder_unwritable',
+      'port_in_use',
+      'network_missing',
+      'out_of_memory',
+      'exited',
+      'docker_error',
+    ],
   ],
+  ['ports', 'ready', ['health_timeout', 'out_of_memory', 'docker_error']],
   ['start', 'ready', ['exited', 'docker_error']],
   ['restart', 'ready', ['exited', 'unknown']],
   ['stop', 'ready', ['docker_error']],
@@ -594,12 +843,12 @@ screens.push(
     },
   },
   {
-    name: 'settings-restarting',
-    hash: '#/settings',
+    name: 'status-restarting-job',
+    hash: '',
     scenario: 'ready',
     tweaks: ['held-restart-running'],
     ready: async (page, tr) => {
-      await expect(page.getByRole('status').filter({ hasText: tr('Restarting…') })).toBeVisible()
+      await expect(page.getByText(tr('Restarting…'))).toBeVisible()
       await expect(page.getByRole('button', { name: tr('Restart'), exact: true })).toBeDisabled()
     },
   },
@@ -659,7 +908,7 @@ screens.push(
       await expect(
         page.getByText(
           tr(
-            "These are the settings of the install that didn't finish. Change what the error was about, then create the container again.",
+            "These are the settings of the install that didn't finish. Change what the error was about, then install again.",
           ),
         ),
       ).toBeVisible()

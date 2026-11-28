@@ -1,27 +1,26 @@
-import type { Page } from '@playwright/test'
+import type { Page, TestInfo } from '@playwright/test'
 
-import { expect, open, tabTo, test, type Translate } from './fixtures'
+import { enT, expect, open, tabTo, test, zhT, type Translate } from './fixtures'
 
-function dataField(page: Page, tr: Translate) {
-  return page.getByRole('textbox', { name: `${tr('Data')} /data` })
+const slow = { timeout: 20_000 }
+
+function folder(page: Page, tr: Translate, name: string) {
+  return page.getByRole('textbox', { name: tr(name), exact: true })
 }
 
-function cacheField(page: Page, tr: Translate) {
-  return page.getByRole('textbox', { name: `${tr('Cache')} /cache` })
+/** A text with a context (`Address_ip`): its own entry in Chinese, the English otherwise. */
+function inContext(testInfo: TestInfo, english: string, context: string): string {
+  return testInfo.project.use.locale === 'zh-TW' ? zhT(`${english}_${context}`) : enT(english)
 }
 
-function photoField(page: Page, tr: Translate, number: number, mount: string) {
-  return page.getByRole('textbox', {
-    name: tr('{label}, in the container {mount}', {
-      label: tr('Photo folder {number}', { number }),
-      mount,
-    }),
-  })
+async function toNetwork(page: Page, tr: Translate) {
+  await page.getByRole('button', { name: tr('Next') }).click()
+  await expect(page.getByRole('heading', { name: tr("The website's address") })).toBeVisible()
 }
 
 test('installs with the keyboard alone', async ({ page, tr }) => {
   await open(page, '', 'fresh')
-  await expect(page.getByRole('heading', { name: tr('Install Vault for iCloud') })).toBeVisible()
+  await expect(page.getByRole('heading', { name: tr('Where things go on the NAS') })).toBeVisible()
 
   // The data folder, chosen in the folder browser.
   const browse = page.getByRole('button', {
@@ -43,7 +42,7 @@ test('installs with the keyboard alone', async ({ page, tr }) => {
   await tabTo(page, page.getByRole('button', { name: tr('Choose “{name}”', { name: 'Backups' }) }))
   await page.keyboard.press('Enter')
   await expect(browse).toBeFocused()
-  await expect(dataField(page, tr)).toHaveValue('/share/Archive/Backups')
+  await expect(folder(page, tr, 'Data')).toHaveValue('/share/Archive/Backups')
 
   // Escape closes the browser and gives the focus back.
   const browseCache = page.getByRole('button', {
@@ -56,78 +55,85 @@ test('installs with the keyboard alone', async ({ page, tr }) => {
   await expect(page.getByRole('heading', { name: tr('Choose the cache folder') })).toHaveCount(0)
   await expect(browseCache).toBeFocused()
 
-  await tabTo(page, page.getByRole('button', { name: tr('Next') }))
-  await page.keyboard.press('Enter')
-
-  // The port and the user.
-  await expect(page.getByRole('heading', { name: tr('Install Vault for iCloud') })).toBeFocused()
-  const port = page.getByRole('textbox', { name: tr('Port on the NAS') })
-  await tabTo(page, port)
-  await page.keyboard.press('ControlOrMeta+A')
-  await page.keyboard.type('8090')
-  await expect(page.getByText(tr('This port is free'))).toBeVisible()
+  // The run-as user is chosen with the folders.
   const user = page.getByRole('combobox', { name: tr('Run as') })
   await tabTo(page, user)
   await page.keyboard.type('m')
   await expect(user).toHaveValue('ming')
+
   await tabTo(page, page.getByRole('button', { name: tr('Next') }))
   await page.keyboard.press('Enter')
 
-  // The summary, then create and start.
-  await expect(page.getByText('/share/Archive/Backups → /data')).toBeVisible()
-  await expect(page.getByText(tr('NAS {port} → container {port}', { port: 8090 }))).toBeVisible()
+  // The network: the NAS's address, with another port on the NAS.
+  await expect(page.getByRole('heading', { name: tr("The website's address") })).toBeFocused()
+  const port = page.getByRole('textbox', { name: tr('Website: port on the NAS') })
+  await tabTo(page, port)
+  await page.keyboard.press('ControlOrMeta+A')
+  await page.keyboard.type('8090')
+  await expect(page.getByText(tr('This port is free')).first()).toBeVisible()
+  await expect(page.getByText('127.0.0.1:8090').first()).toBeVisible()
+  await tabTo(page, page.getByRole('button', { name: tr('Next') }))
+  await page.keyboard.press('Enter')
+
+  // The summary, then install.
+  await expect(page.getByRole('heading', { name: tr('Check, then install') })).toBeFocused()
+  await expect(page.getByText('/share/Archive/Backups', { exact: true })).toBeVisible()
+  await expect(
+    page.getByText(
+      tr("NAS {a} maps to the website's {b}, NAS {c} maps to HTTPS's {d}", {
+        a: 8090,
+        b: 8484,
+        c: 8485,
+        d: 8485,
+      }),
+    ),
+  ).toBeVisible()
   await expect(
     page.getByText(tr('{name} (UID {uid}, GID {gid})', { name: 'ming', uid: 1002, gid: 100 })),
   ).toBeVisible()
-  await tabTo(page, page.getByRole('button', { name: tr('Create and start') }))
+  await tabTo(page, page.getByRole('button', { name: tr('Install and start') }))
   await page.keyboard.press('Enter')
   await expect(page).toHaveURL(/#\/jobs\//)
-  await expect(
-    page.getByRole('heading', { name: tr('Vault for iCloud {version}', { version: '1.3.2' }) }),
-  ).toBeVisible({
-    timeout: 15_000,
-  })
+  await expect(page.getByText(tr('Vault for iCloud is installed'))).toBeVisible(slow)
   await expect(page.getByText('7KQ2-RM9X-HN3S', { exact: true })).toBeVisible()
-  await expect(page.getByText(tr('Vault for iCloud is installed'))).toBeVisible()
+  await expect(page.getByRole('link', { name: tr('Open Vault for iCloud') })).toHaveAttribute(
+    'href',
+    'http://127.0.0.1:8090',
+  )
 })
 
 test('refuses folders outside /share, chosen twice or inside each other', async ({ page, tr }) => {
   await open(page, '', 'fresh')
-  await dataField(page, tr).fill('/etc/config')
-  await cacheField(page, tr).fill('/share/.qpkg/cache')
-  await photoField(page, tr, 1, '/icloud').fill('/share/Container/icloud-vault')
+  await folder(page, tr, 'Data').fill('/etc/config')
+  await folder(page, tr, 'Cache').fill('/share/.qpkg/cache')
+  await folder(page, tr, 'Backup folder').fill('/share/Container/icloud-vault')
   await page.getByRole('button', { name: tr('Next') }).click()
-  await expect(dataField(page, tr)).toBeFocused()
-  await expect(dataField(page, tr)).toHaveAttribute('aria-invalid', 'true')
+  await expect(folder(page, tr, 'Data')).toBeFocused()
+  await expect(folder(page, tr, 'Data')).toHaveAttribute('aria-invalid', 'true')
   await expect(
     page.getByText(tr('Only folders under {path} can be used', { path: '/share' })),
   ).toBeVisible()
   await expect(page.getByText(tr("System folders can't be used"))).toBeVisible()
 
-  await dataField(page, tr).fill('/share/Container/icloud-vault/data')
-  await cacheField(page, tr).fill('/share/Container/icloud-vault/data/')
-  await expect(page.getByText(tr('The same folder is chosen twice'))).toBeVisible()
-  await cacheField(page, tr).fill('/share/Container/cache')
+  await folder(page, tr, 'Data').fill('/share/Container/icloud-vault/data')
+  await folder(page, tr, 'Cache').fill('/share/Container/icloud-vault/data/')
+  await expect(page.getByText(tr('The same folder is chosen twice')).first()).toBeVisible()
+  await folder(page, tr, 'Cache').fill('/share/Container/cache')
   await expect(
     page.getByText(tr("A chosen folder can't be inside another chosen folder")).first(),
   ).toBeVisible()
-  await page.getByRole('button', { name: tr('Next') }).click()
+  // Marked as unavailable, yet it still answers: it shows where the problem is.
+  await page.getByRole('button', { name: tr('Next') }).click({ force: true })
   // Refused: the focus goes to the first field in error.
-  await expect(dataField(page, tr)).toBeFocused()
-  await expect(page.getByRole('textbox', { name: tr('Port on the NAS') })).toHaveCount(0)
+  await expect(folder(page, tr, 'Data')).toBeFocused()
 
-  await photoField(page, tr, 1, '/icloud').fill('/share/Photos/iCloud')
-  await page.getByRole('button', { name: tr('Next') }).click()
-  await expect(page.getByRole('textbox', { name: tr('Port on the NAS') })).toBeVisible()
+  await folder(page, tr, 'Backup folder').fill('/share/Photos/iCloud')
+  await toNetwork(page, tr)
 })
 
-test('adds a photo folder with its own container path, and makes a new folder', async ({
-  page,
-  tr,
-}) => {
+test('adds a backup folder and makes a new folder for it', async ({ page, tr }) => {
   await open(page, '', 'fresh')
-  await page.getByRole('button', { name: tr('Add a photo folder') }).click()
-  await expect(page.getByRole('heading', { name: tr('Choose a photo folder') })).toBeVisible()
+  await page.getByRole('button', { name: tr('Add another backup folder') }).click()
   await page.getByRole('button', { name: tr('Open {name}', { name: 'Archive' }) }).click()
   await page.getByRole('button', { name: tr('New folder'), exact: true }).click()
   await page.getByLabel(tr('New folder in {name}', { name: 'Archive' })).fill('Mum')
@@ -137,72 +143,171 @@ test('adds a photo folder with its own container path, and makes a new folder', 
     'true',
   )
   await page.getByRole('button', { name: tr('Choose “{name}”', { name: 'Mum' }) }).click()
-  await expect(photoField(page, tr, 2, '/icloud2')).toHaveValue('/share/Archive/Mum')
-
-  // A third, then the second goes: the third keeps /icloud3.
-  await page.getByRole('button', { name: tr('Add a photo folder') }).click()
-  await page.getByRole('button', { name: tr('Close') }).click()
-  await photoField(page, tr, 3, '/icloud3').fill('/share/Public')
+  await expect(
+    page.getByRole('textbox', { name: tr('Backup folder {number}', { number: 2 }) }),
+  ).toHaveValue('/share/Archive/Mum')
   await page
-    .getByRole('button', { name: tr('Remove photo folder {number}', { number: 2 }) })
+    .getByRole('button', { name: tr('Remove backup folder {number}', { number: 1 }) })
     .click()
-  await expect(photoField(page, tr, 2, '/icloud3')).toHaveValue('/share/Public')
+  await expect(folder(page, tr, 'Backup folder')).toHaveValue('/share/Archive/Mum')
+  await toNetwork(page, tr)
   await page.getByRole('button', { name: tr('Next') }).click()
-  await expect(page.getByText(tr('This port is free'))).toBeVisible()
-  await page.getByRole('button', { name: tr('Next') }).click()
-  await expect(page.getByText('/share/Public → /icloud3')).toBeVisible()
+  await expect(page.getByText('/share/Archive/Mum', { exact: true })).toBeVisible()
 })
 
-test('refuses a port that QTS uses', async ({ page, tr }) => {
+test('refuses a port on the NAS that QTS uses, one below 1024, or the same twice', async ({
+  page,
+  tr,
+}) => {
   await open(page, '', 'fresh')
-  await page.getByRole('button', { name: tr('Next') }).click()
-  const port = page.getByRole('textbox', { name: tr('Port on the NAS') })
+  await toNetwork(page, tr)
+  const port = page.getByRole('textbox', { name: tr('Website: port on the NAS') })
   await port.fill('8080')
-  await expect(page.getByText(tr('QTS uses this port'))).toBeVisible()
+  await expect(
+    page.getByText(tr("QTS's own pages use this port. Choose another one.")),
+  ).toBeVisible()
   await page.getByRole('button', { name: tr('Next') }).click()
   await expect(port).toBeFocused()
   await port.fill('80')
   await expect(
-    page.getByText(tr('Enter a port from {min} to {max}', { min: 1024, max: 65535 })),
-  ).toBeVisible()
-  await port.fill('8484')
-  await expect(page.getByText(tr('This port is free'))).toBeVisible()
-  await page.getByRole('combobox', { name: tr('Run as') }).selectOption('admin')
-  await expect(
     page.getByText(
-      tr(
-        'admin runs the service as root, with full access to the NAS. Choose a regular user unless you need that.',
-      ),
+      tr('The NAS keeps the ports below 1024 for itself. Enter one from 1024 to 65535.'),
     ),
   ).toBeVisible()
+  await port.fill('8485')
+  await expect(
+    page.getByText(tr("The website and HTTPS can't use the same port on the NAS.")).first(),
+  ).toBeVisible()
+  await port.fill('8484')
+  await expect(page.getByText(tr('This port is free')).first()).toBeVisible()
   await page.getByRole('button', { name: tr('Next') }).click()
-  await expect(page.getByRole('button', { name: tr('Create and start') })).toBeVisible()
-  // "Change" goes back to the step with the field.
-  await page.getByRole('button', { name: tr('Change the port') }).click()
+  await expect(page.getByRole('button', { name: tr('Install and start') })).toBeVisible()
+  // "Edit" goes back to the step with the field.
+  await page.getByRole('button', { name: tr('Edit the network') }).click()
   await expect(port).toHaveValue('8484')
 })
 
-test('says why the install failed and goes back to the same folders', async ({ page, tr }) => {
-  await open(page, '', 'fresh', 'fail-install-port')
+test('installs with a fixed address of its own, once no device answers at it', async ({
+  page,
+  tr,
+}, testInfo) => {
+  await open(page, '', 'fresh')
+  await toNetwork(page, tr)
+  await page.getByRole('radio', { name: tr('Use its own address') }).check()
+  await page.getByRole('radio', { name: tr('Fixed address') }).check()
+  const address = page.getByRole('textbox', { name: inContext(testInfo, 'Address', 'ip') })
+  await address.fill('192.168.1.40')
+  await expect(
+    page.getByText(
+      tr('A device is using this address right now (MAC address {mac}). Choose another one.', {
+        mac: 'a4:83:e7:12:9c:01',
+      }),
+    ),
+  ).toBeVisible()
+  await expect(page.getByRole('button', { name: tr('Check again') })).toBeVisible()
   await page.getByRole('button', { name: tr('Next') }).click()
-  await expect(page.getByText(tr('This port is free'))).toBeVisible()
+  await expect(address).toBeFocused()
+  await address.fill('192.168.1.20')
+  await expect(
+    page.getByText(
+      tr("This is the NAS's own address. To share it, choose “Use the NAS's address” instead."),
+    ),
+  ).toBeVisible()
+  await address.fill('192.168.1.50')
+  await expect(page.getByText(tr('No device is using this address right now'))).toBeVisible()
+  // Its own address: the web's own ports, and no number after the address.
+  await expect(page.getByRole('textbox', { name: tr('Website'), exact: true })).toHaveValue('80')
   await page.getByRole('button', { name: tr('Next') }).click()
-  await page.getByRole('button', { name: tr('Create and start') }).click()
-  const alert = page.getByRole('alert')
-  await expect(alert.getByText(tr("Vault for iCloud wasn't installed"))).toBeVisible({
-    timeout: 15_000,
-  })
-  await expect(alert).toContainText(tr('Something else on the NAS took the port in the meantime.'))
-  await expect(page.getByText(/port is already allocated/)).toBeVisible()
-  await alert.getByRole('link', { name: tr('Back to the settings') }).click()
+  await expect(
+    page.getByText(tr('Its own address, fixed at {address}', { address: '192.168.1.50' })),
+  ).toBeVisible()
+  await page.getByRole('button', { name: tr('Install and start') }).click()
+  await expect(page.getByText(tr('Vault for iCloud is installed'))).toBeVisible(slow)
+  await expect(page.getByRole('link', { name: tr('Open Vault for iCloud') })).toHaveAttribute(
+    'href',
+    'http://192.168.1.50',
+  )
+})
+
+test('installs with an address from the router, and shows the MAC address to reserve', async ({
+  page,
+  tr,
+}) => {
+  await open(page, '', 'fresh')
+  await toNetwork(page, tr)
+  await page.getByRole('radio', { name: tr('Use its own address') }).check()
+  await expect(page.getByRole('radio', { name: tr('Automatic (DHCP)') })).toBeChecked()
   await expect(
     page.getByText(
       tr(
-        "These are the settings of the install that didn't finish. Change what the error was about, then create the container again.",
+        'To keep it from changing, reserve the address in your router for this MAC address: {mac}',
+        {
+          mac: '02:42:5e:7a:21:0c',
+        },
       ),
     ),
   ).toBeVisible()
-  await expect(dataField(page, tr)).toHaveValue('/share/Container/icloud-vault/data')
+  await page.getByRole('button', { name: tr('Next') }).click()
+  await expect(page.getByText(tr('Its own address, from the router (DHCP)'))).toBeVisible()
+  await page.getByRole('button', { name: tr('Install and start') }).click()
+  await expect(page.getByText(tr('Get an address from the router')).first()).toBeVisible()
+  await expect(page.getByRole('link', { name: tr('Open Vault for iCloud') })).toHaveAttribute(
+    'href',
+    'http://192.168.1.57',
+    { timeout: 90_000 },
+  )
+})
+
+test('reads certificates and another folder, read-only', async ({ page, tr }) => {
+  await open(page, '', 'fresh')
+  await folder(page, tr, 'HTTPS certificate folder').fill('/share/Web/certs/photos.example.com')
+  await expect(
+    page.getByText(
+      tr(
+        'Found {count} certificate or key files, such as {fileName}; the run-as user {user} can read them.',
+        { count: 3, fileName: 'fullchain.pem', user: 'photos' },
+      ),
+    ),
+  ).toBeVisible()
+  await page.getByRole('button', { name: tr('Add another folder') }).click()
+  await page.getByRole('button', { name: tr('Open {name}', { name: 'Public' }) }).click()
+  await page.getByRole('button', { name: 'scan-inbox', exact: true }).click()
+  await page.getByRole('button', { name: tr('Choose “{name}”', { name: 'scan-inbox' }) }).click()
+  const place = page.getByRole('textbox', { name: tr('Place inside Vault for iCloud') })
+  await expect(place).toHaveValue('/mnt/scan-inbox')
+  await expect(page.getByRole('switch', { name: tr('Read-only') })).toBeChecked()
+  // A place Vault for iCloud keeps for itself.
+  await place.fill('/data/inbox')
+  await expect(place).toHaveAttribute('aria-invalid', 'true')
+  await place.fill('/mnt/scan-inbox')
+  await expect(place).not.toHaveAttribute('aria-invalid', 'true')
+  await toNetwork(page, tr)
+  await page.getByRole('button', { name: tr('Next') }).click()
+  await expect(page.getByText('/share/Web/certs/photos.example.com').first()).toBeVisible()
+  await expect(page.getByText('/share/Public/scan-inbox').first()).toBeVisible()
+})
+
+test('says why the install failed and goes back to the same settings', async ({ page, tr }) => {
+  await open(page, '', 'fresh', 'fail-install-port')
+  await toNetwork(page, tr)
+  await expect(page.getByText(tr('This port is free')).first()).toBeVisible()
+  await page.getByRole('button', { name: tr('Next') }).click()
+  await page.getByRole('button', { name: tr('Install and start') }).click()
+  const alert = page.getByRole('alert')
+  await expect(alert.getByText(tr("The install didn't finish"))).toBeVisible(slow)
+  await expect(alert).toContainText(
+    tr('Something else on the NAS took port {port} in the meantime.', { port: 8484 }),
+  )
+  await expect(page.getByText(/port is already allocated/)).toBeVisible()
+  await alert.getByRole('link', { name: tr('Back to the install settings') }).click()
+  await expect(
+    page.getByText(
+      tr(
+        "These are the settings of the install that didn't finish. Change what the error was about, then install again.",
+      ),
+    ),
+  ).toBeVisible()
+  await expect(folder(page, tr, 'Data')).toHaveValue('/share/Container/icloud-vault/data')
 })
 
 test('offers the folders of a removed container, and says their data is used', async ({
@@ -214,22 +319,18 @@ test('offers the folders of a removed container, and says their data is used', a
     page.getByText(
       tr(
         'This folder already holds Vault for iCloud data (version {version}); the new container continues with it',
-        {
-          version: '1.3.2',
-        },
+        { version: '1.3.2' },
       ),
     ),
   ).toBeVisible()
+  await toNetwork(page, tr)
+  await expect(page.getByText(tr('This port is free')).first()).toBeVisible()
   await page.getByRole('button', { name: tr('Next') }).click()
-  await expect(page.getByText(tr('This port is free'))).toBeVisible()
-  await page.getByRole('button', { name: tr('Next') }).click()
-  await page.getByRole('button', { name: tr('Create and start') }).click()
+  await page.getByRole('button', { name: tr('Install and start') }).click()
   // The data already has an administrator: no setup code.
   await expect(
     page.getByRole('heading', { name: tr('Vault for iCloud {version}', { version: '1.3.2' }) }),
-  ).toBeVisible({
-    timeout: 15_000,
-  })
+  ).toBeVisible(slow)
   await expect(
     page.getByRole('heading', { name: tr('The website has no administrator yet') }),
   ).toHaveCount(0)
