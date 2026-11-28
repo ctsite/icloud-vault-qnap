@@ -1,9 +1,10 @@
 //! The folder browser of the wizard and the settings (`GET /fs`, `POST /fs/mkdir`), and preparing the folders of a
 //! config before a container uses them.
 
-use crate::config::{self, Config, SHARE};
+use crate::config::{Config, SHARE};
 use crate::error::ApiError;
 use crate::msg::Msg;
+use crate::rules as config;
 use crate::sys::{self, host, unhost};
 use serde_json::{Value, json};
 use std::fs;

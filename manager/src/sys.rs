@@ -41,8 +41,17 @@ pub fn unhost(real: &Path) -> Option<String> {
     }
 }
 
-/// Runs `program` with `args` (no shell), returns its standard output and exit status within `limit`.
+/// Runs `program` with `args` (no shell), returns its exit status and its standard output followed by its standard
+/// error, within `limit`.
 pub fn run(program: &Path, args: &[&str], limit: Duration) -> Option<(i32, Vec<u8>)> {
+    let (code, mut out, err) = run_split(program, args, limit)?;
+    out.extend_from_slice(&err);
+    Some((code, out))
+}
+
+/// Runs `program` with `args` (no shell), returns its exit status, standard output and standard error within
+/// `limit`.
+pub fn run_split(program: &Path, args: &[&str], limit: Duration) -> Option<(i32, Vec<u8>, Vec<u8>)> {
     let mut child = Command::new(program)
         .args(args)
         .env_clear()
@@ -56,15 +65,18 @@ pub fn run(program: &Path, args: &[&str], limit: Duration) -> Option<(i32, Vec<u
     let mut stderr = child.stderr.take()?;
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = std::io::Read::read_to_end(&mut stdout, &mut buf);
-        let mut err = Vec::new();
-        let _ = std::io::Read::read_to_end(&mut stderr, &mut err);
-        buf.extend_from_slice(&err);
-        let _ = tx.send(buf);
+        let errors = std::thread::spawn(move || {
+            let mut err = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut stderr, &mut err);
+            err
+        });
+        let mut out = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut stdout, &mut out);
+        let err = errors.join().unwrap_or_default();
+        let _ = tx.send((out, err));
     });
     match rx.recv_timeout(limit) {
-        Ok(buf) => Some((child.wait().ok()?.code().unwrap_or(-1), buf)),
+        Ok((out, err)) => Some((child.wait().ok()?.code().unwrap_or(-1), out, err)),
         Err(_) => {
             let _ = child.kill();
             let _ = child.wait();

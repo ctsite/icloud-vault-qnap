@@ -47,18 +47,42 @@ pub struct Step {
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
+#[serde(default)]
 pub struct Failure {
     pub reason: String,
     pub seconds: Option<u64>,
     pub free_bytes: Option<u64>,
     pub exit_code: Option<i64>,
     pub previous: Option<String>,
+    #[serde(flatten)]
+    pub about: Box<About>,
     pub detail: Option<Box<Msg>>,
+}
+
+/// What a failure is about, when it is about an address, a network or a port.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+#[serde(default)]
+pub struct About {
+    pub address: Option<String>,
+    /// The MAC address of the device that has the address.
+    pub mac: Option<String>,
+    pub network: Option<String>,
+    pub port: Option<u16>,
+    pub field: Option<String>,
+    /// Who uses a port (`qts`, `container`, `program`) and its name, when it is known.
+    pub by: Option<String>,
+    pub name: Option<String>,
 }
 
 impl Failure {
     pub fn new(reason: &str) -> Self {
         Failure { reason: reason.into(), ..Default::default() }
+    }
+
+    pub fn about(mut self, about: About) -> Self {
+        self.about = Box::new(about);
+        self
     }
 
     pub fn with_detail(mut self, detail: Msg) -> Self {
@@ -87,6 +111,9 @@ pub struct Job {
     pub from: Option<String>,
     pub to: Option<String>,
     pub plan: Option<PlanRef>,
+    /// A change of ports the website asked for: `{ "from": Ports, "to": Ports }`.
+    #[serde(default)]
+    pub ports: Option<Value>,
     pub steps: Vec<Step>,
     pub failure: Option<Failure>,
     pub result: Option<Value>,
@@ -103,6 +130,8 @@ pub struct Protocol {
     pub step_started_at: Option<String>,
     pub done_bytes: u64,
     pub total_bytes: u64,
+    /// When the old container stopped.
+    pub stopped_at: Option<String>,
     pub restarted_at: Option<String>,
 }
 
@@ -126,30 +155,31 @@ fn step(key: &str, label: Msg) -> Step {
     Step { key: key.into(), label, status: "pending".into(), detail: None, progress: None }
 }
 
-/// The steps of each kind of job, in order (docs/api.md, "Steps by kind"). `previous` is the version a failed
-/// upgrade switches back to.
-pub fn steps_of(kind: &str, origin: &str) -> Vec<Step> {
-    match kind {
+/// The steps of each kind of job, in order (docs/api.md, "Steps by kind"). `address`: the container gets its address
+/// from the router (DHCP), which is a step of its own.
+pub fn steps_of(kind: &str, origin: &str, address: bool) -> Vec<Step> {
+    let address_step = || step("address", msg!("Get an address from the router"));
+    let mut s = match kind {
         "install" => vec![
             step("folders", msg!("Prepare the folders")),
-            step("download", msg!("Download the image")),
+            step("download", msg!("Download Vault for iCloud")),
             step("create", msg!("Create the container")),
-            step("verify", msg!("Make sure it works")),
         ],
         "apply" => vec![
-            step("stop", msg!("Stop the container")),
+            step("stop", msg!("Stop the current container and keep it aside")),
             step("create", msg!("Create the container with the new settings")),
-            step("verify", msg!("Make sure it works")),
-            step("cleanup", msg!("Remove the old container")),
+        ],
+        "ports" => vec![
+            step("check", msg!("Check the new ports")),
+            step("stop", msg!("Stop the current container and keep it aside")),
+            step("create", msg!("Create the container with the new ports")),
         ],
         "upgrade" => {
-            let mut s = vec![step("download", msg!("Download the image"))];
+            let mut s = vec![step("download", msg!("Download Vault for iCloud"))];
             if origin == "service" {
                 s.push(step("prepare", msg!("Wait for Vault for iCloud to get ready")));
             }
             s.push(step("create", msg!("Create the new container")));
-            s.push(step("verify", msg!("Make sure it works")));
-            s.push(step("cleanup", msg!("Remove the old container")));
             s
         }
         "package_upgrade" => vec![
@@ -163,7 +193,17 @@ pub fn steps_of(kind: &str, origin: &str) -> Vec<Step> {
         "restart" => vec![step("restart", msg!("Restart the container"))],
         "remove" => vec![step("stop", msg!("Stop the container")), step("remove", msg!("Remove the container"))],
         _ => Vec::new(),
+    };
+    if matches!(kind, "install" | "apply" | "ports" | "upgrade") {
+        if address {
+            s.push(address_step());
+        }
+        s.push(step("verify", msg!("Make sure it works")));
+        if kind != "install" {
+            s.push(step("cleanup", msg!("Remove the old container")));
+        }
     }
+    s
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -420,6 +460,26 @@ pub struct NewJob {
     pub to: Option<String>,
     pub plan: Option<PlanRef>,
     pub params: Value,
+    /// The container gets its address from the router (the job has a step for it).
+    pub address: bool,
+    pub ports: Option<Value>,
+}
+
+impl NewJob {
+    /// A job of the page.
+    pub fn page(store: &Store, kind: &str, params: Value) -> NewJob {
+        NewJob {
+            id: new_id(store),
+            kind: kind.into(),
+            origin: "page".into(),
+            from: None,
+            to: None,
+            plan: None,
+            params,
+            address: false,
+            ports: None,
+        }
+    }
 }
 
 /// Starts a job: writes its file and starts the detached worker, which takes over `lock`. Returns the job.
@@ -430,13 +490,14 @@ pub fn launch(store: &Store, mut lock: Lock, new: NewJob) -> Result<JobFile, Api
     let mut jf = JobFile {
         job: Job {
             id: new.id.clone(),
-            steps: steps_of(&new.kind, &new.origin),
+            steps: steps_of(&new.kind, &new.origin, new.address),
             kind: new.kind,
             status: "running".into(),
             origin: new.origin,
             from: new.from,
             to: new.to,
             plan: new.plan,
+            ports: new.ports,
             failure: None,
             result: None,
             started_at: now_rfc3339(),
@@ -721,7 +782,8 @@ mod tests {
                 from: None,
                 to: None,
                 plan: None,
-                steps: steps_of(kind, "page"),
+                ports: None,
+                steps: steps_of(kind, "page", false),
                 failure: None,
                 result: None,
                 started_at: now_rfc3339(),
@@ -738,11 +800,14 @@ mod tests {
         assert!(valid_id("u1764000000000"));
         assert!(!valid_id("../../etc/passwd"));
         assert!(!valid_id(""));
-        let keys = |kind: &str, origin: &str| steps_of(kind, origin).iter().map(|s| s.key.clone()).collect::<Vec<_>>();
-        assert_eq!(keys("upgrade", "page"), ["download", "create", "verify", "cleanup"]);
-        assert_eq!(keys("upgrade", "service"), ["download", "prepare", "create", "verify", "cleanup"]);
-        assert_eq!(keys("install", "page"), ["folders", "download", "create", "verify"]);
-        assert_eq!(keys("package_upgrade", "page"), ["download", "verify", "install", "reload"]);
+        let keys = |kind: &str, origin: &str, a: bool| steps_of(kind, origin, a).iter().map(|s| s.key.clone()).collect::<Vec<_>>();
+        assert_eq!(keys("upgrade", "page", false), ["download", "create", "verify", "cleanup"]);
+        assert_eq!(keys("upgrade", "service", false), ["download", "prepare", "create", "verify", "cleanup"]);
+        assert_eq!(keys("install", "page", false), ["folders", "download", "create", "verify"]);
+        assert_eq!(keys("install", "page", true), ["folders", "download", "create", "address", "verify"]);
+        assert_eq!(keys("apply", "page", true), ["stop", "create", "address", "verify", "cleanup"]);
+        assert_eq!(keys("ports", "service", false), ["check", "stop", "create", "verify", "cleanup"]);
+        assert_eq!(keys("package_upgrade", "page", false), ["download", "verify", "install", "reload"]);
     }
 
     #[test]

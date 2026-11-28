@@ -7,7 +7,7 @@ It answers two callers:
 | Caller | Base URL | Authentication | Contract |
 | --- | --- | --- | --- |
 | The management page (`web/`) | `/IcloudVault/api/v1` | The QTS session of an administrator | This document |
-| The Vault for iCloud service, from inside its container | `/IcloudVault/api/service/v1` | `Authorization: Bearer <ICV_QPKG_TOKEN>` | The service's [package-manager-protocol.md](https://github.com/ctsite/icloud-vault/blob/main/docs/package-manager-protocol.md), protocol 1; how it meets this API is in [Upgrades the service asks for](#upgrades-the-service-asks-for) |
+| The Vault for iCloud service, from inside its container | `/IcloudVault/api/service/v1` | `Authorization: Bearer <ICV_QPKG_TOKEN>` | The service's [package-manager-protocol.md](https://github.com/ctsite/icloud-vault/blob/main/docs/package-manager-protocol.md), protocol 1 with the capability `ports`; how it meets this API is in [What the service asks for](#what-the-service-asks-for) |
 
 `IcloudVault` is the package's name (`QPKG_NAME`). The page is static files
 served at `/IcloudVault/` and calls the API with relative URLs
@@ -112,8 +112,11 @@ produces for people is a **Msg**:
 | 503 | `docker_unavailable` | `system-docker` does not answer (Container Station is stopped) | `Container Station is not running` |
 | 503 | `qts_unavailable` | QTS did not answer the session check | `QTS did not answer the sign-in check` |
 
-`fields` paths are relative to the object sent: `port`, `user`,
-`folders.data`, `folders.cache`, `folders.photos.1.host`.
+`fields` paths are relative to the object sent: `user`, `folders.data`,
+`folders.cache`, `folders.photos.1.host`, `folders.certificates`,
+`folders.extra.0.host`, `folders.extra.0.container`, `network.iface`,
+`network.ip`, `network.httpPort`, `network.httpsPort`,
+`network.nasHttpPort`, `network.nasHttpsPort`.
 
 The page treats `401`, `403 admin_required`, `503 docker_unavailable` and
 `503 qts_unavailable` as page-wide states (it replaces the page with an
@@ -132,9 +135,14 @@ was.
     "photos": [
       { "host": "/share/Photos/iCloud", "container": "/icloud" },
       { "host": "/share/Archive/iCloud", "container": "/icloud2" }
-    ]
+    ],
+    "certificates": "/share/Web/certs/photos.example.com",
+    "extra": [ { "host": "/share/Public/scan-inbox", "container": "/mnt/scan-inbox", "readOnly": true } ]
   },
-  "port": 8484,
+  "network": {
+    "mode": "nas", "iface": "bond0", "ip": "", "mac": "02:42:5e:7a:21:0c",
+    "httpPort": 8484, "httpsPort": 8485, "nasHttpPort": 8484, "nasHttpsPort": 8485
+  },
   "user": { "name": "photos", "uid": 1001, "gid": 100 }
 }
 ```
@@ -143,9 +151,21 @@ was.
 | --- | --- |
 | `folders.data` | Mounted at `/data`. Folder rules below. |
 | `folders.cache` | Mounted at `/cache`. Folder rules below. |
-| `folders.photos` | 1 to 8 entries. `host`: folder rules below. `container`: `/icloud` or `/icloud<n>` (`n` 2–99), unique. The page gives the first `/icloud` and each added one the lowest free `/icloud<n>`; a path never changes once the container uses it, because the service's backup folders are stored as container paths. The manager sets `ICV_BACKUP_ROOTS` to the container paths joined with `:`. |
-| `port` | 1024–65535. The NAS port, published to the same port in the container; the manager sets `ICV_HTTP_PORT` to it, so the service's own port setting follows (its website's **System › Network and HTTPS** shows it as set by the package). |
+| `folders.photos` | The backup folders: 1 to 8 entries. `host`: folder rules below. `container`: `/icloud` or `/icloud<n>` (`n` 2–99), unique. The page gives the first `/icloud` and each added one the lowest free `/icloud<n>`; a path never changes once the container uses it, because the service's backup folders are stored as container paths. The manager sets `ICV_BACKUP_ROOTS` to the container paths joined with `:`. |
+| `folders.certificates` | The HTTPS certificate folder, or `""` for none. Mounted read-only at `/certs`, and the manager sets `ICV_CERT_DIRS=/certs` so the website's file chooser offers it; neither without one. The folder must exist. HTTPS itself (on or off, the certificate and key files, the redirect) is set on the website; the manager never sets `ICV_HTTPS`, `ICV_TLS_*` or `ICV_HTTPS_REDIRECT`. |
+| `folders.extra` | Other folders for Vault for iCloud to read, 0 to 8: `host` (must exist; folder rules below), `container` (the place inside Vault for iCloud, rules below) and `readOnly` (default `true`). |
+| `network.mode` | `nas`: the NAS's address, with the NAS's ports `nasHttpPort` and `nasHttpsPort` published to Vault for iCloud's `httpPort` and `httpsPort` (HTTPS too, whether or not it is on). `own`: an address of its own on the home network (Container Station's `qnet` driver), nothing mapped. |
+| `network.iface` | With `own`: an interface of `GET /networks`. Kept with `nas`, for going back. |
+| `network.ip` | With `own`: the fixed address, or `""` for one the router gives (DHCP). Fixed: on the interface's subnet, not its network or broadcast address, not the NAS's or the router's, not used by another container (on either Docker, stopped ones too) and, when it is new, not answering on the network. |
+| `network.mac` | The MAC address of the own address, `02:42:…`, the same through every recreate (a reservation in the router keeps working). Made by the manager when it is empty (the one `GET /service` offers in `defaults` before the install), and kept with `nas`. |
+| `network.httpPort`, `network.httpsPort` | The ports Vault for iCloud listens on, 1–65535 and not the same: `ICV_HTTP_PORT` and `ICV_HTTPS_PORT`. The install starts from 8484 and 8485 with `nas`, 80 and 443 with `own`; afterwards the website changes them ([What the service asks for](#what-the-service-asks-for)). |
+| `network.nasHttpPort`, `network.nasHttpsPort` | With `nas`: the NAS's side of the mapping, 1024–65535, not the same, free on the NAS (the ones this container publishes count as free); `null` with `own`. When one differs from Vault for iCloud's port, the manager sets `ICV_PUBLIC_HTTP_PORT` or `ICV_PUBLIC_HTTPS_PORT` to it. |
 | `user` | A QTS user from `GET /nas/users`. The manager sets `PUID` and `PGID` to `uid` and `gid`; the service makes `/data` and `/cache` belong to them and writes the backed-up photos as that user. `uid` 0 (`admin`) keeps root and is allowed with a warning. |
+
+A config of version 0.1.0 (a single `port`, no `network`) reads as the
+NAS's address with `port` on both sides of the website's pair and 8485
+(8486 when `port` is 8485) for HTTPS, no certificate folder and no other
+folders.
 
 Folder rules (checked by the page while typing and by the manager on every
 write, with the same results):
@@ -159,18 +179,35 @@ write, with the same results):
   `Container/container-station-data`;
 - the same folder is not used twice, and no chosen folder is inside another
   one (`/data` inside a photo folder would back the database up into the
-  photo archive);
-- a folder that does not exist yet is accepted when the nearest folder above
-  it that exists is inside a shared folder and passes the rules; the install
-  or apply job creates it (and the missing folders above it), owned by the
-  run-as user.
+  photo archive). The certificate folder may be inside the data, cache or
+  backup folder (a warning: Vault for iCloud reads it there already), but
+  not be one of them or hold one; an other folder may not be inside them;
+- a data, cache or backup folder that does not exist yet is accepted when
+  the nearest folder above it that exists is inside a shared folder and
+  passes the rules; the install or apply job creates it (and the missing
+  folders above it), owned by the run-as user. The certificate folder and
+  other folders are never created or given away;
+- the certificate folder and other folders may also be a link in a shared
+  folder that leads out of `/share`, when root owns the link and it leads
+  to no control or system place (`/proc`, `/sys`, `/dev`, `/run`, `/tmp`,
+  `/root`, or the whole of `/etc`, `/etc/config`, `/var`, `/usr` …), as
+  QTS's certificate folder is often handed to containers. Such an other
+  folder is always read-only.
+
+Places inside Vault for iCloud (`folders.extra[].container`): an absolute
+path, not `/certs` (the certificate folder's), not `/data`, `/cache`,
+`/tmp` or `/icloud`, `/icloud<n>` or below them, not `/` or below `/etc`,
+`/usr`, `/bin`, `/sbin`, `/lib`, `/lib64`, `/proc`, `/sys`, `/dev`, `/run`,
+`/var`, `/app`, `/root`, `/boot` or `/opt`, and not the same as, inside or
+around another other folder's. The page suggests `/mnt/<folder name>`.
 
 The container gets more than the config: `TZ` (the NAS's time zone),
 `ICV_QPKG_MANAGER_URL` and `ICV_QPKG_TOKEN` (see the protocol), restart
 policy `unless-stopped`, `--stop-timeout 60`, a `/tmp` tmpfs and the labels
 the manager recognises it by (`icloud-vault-qnap.managed=1` and the config as
 JSON in `icloud-vault-qnap.config`, so a reinstalled package can take the
-container over again). The container's name is `icloud-vault`.
+container over again). The container's name is `icloud-vault`; with an own
+address its host name is `icloud-vault` too.
 
 ### Container
 
@@ -235,22 +272,27 @@ does not show, so it cannot be removed there by mistake. The page says so.
 }
 ```
 
-- `kind`: `install`, `apply`, `upgrade` (the service's image),
-  `package_upgrade` (this package), `start`, `stop`, `restart`, `remove`.
+- `kind`: `install`, `apply`, `ports` (new ports the website asked for),
+  `upgrade` (the service's image), `package_upgrade` (this package),
+  `start`, `stop`, `restart`, `remove`.
 - `status`:
 
   | `status` | Meaning | Final |
   | --- | --- | --- |
   | `running` | Working | no |
-  | `waiting` | An upgrade the service asked for has its image and waits for the service's `proceed` | no |
+  | `waiting` | An upgrade or a change of ports the service asked for waits for the service's `proceed` | no |
   | `succeeded` | Done | yes |
   | `failed` | Did not finish; nothing changed, or what changed is described in `failure` | yes |
   | `rolled_back` | The new container did not work; the previous one runs again | yes |
-  | `cancelled` | The service cancelled its upgrade before `proceed` | yes |
+  | `cancelled` | The service cancelled before `proceed`, or (ports) did not send it within 60 seconds | yes |
 
 - `origin`: `page` (this page asked) or `service` (the Vault for iCloud
   website asked, through the protocol).
-- `from`, `to`: versions for `upgrade` and `package_upgrade`, else `null`.
+- `from`, `to`: versions for `upgrade` and `package_upgrade` (and the
+  version that runs, for `ports`), else `null`.
+- `ports`: for `ports`, `{ "from": Ports, "to": Ports }` with `Ports` =
+  `{ "httpPort", "httpsPort", "nasHttpPort", "nasHttpsPort" }` (the last two
+  `null` with an own address); else `null`.
 - `plan`: set when the job is a step of "upgrade everything"; `step` and `of`
   count from 1; `next` is `{ "kind": "upgrade", "to": "1.4.0" }` while a later
   step is still to come, else `null`.
@@ -262,18 +304,22 @@ does not show, so it cannot be removed there by mistake. The page says so.
 - `failure` (with `failed` and `rolled_back`):
 
   ```json
-  { "reason": "health_timeout", "seconds": 120, "freeBytes": null, "exitCode": null, "previous": "1.3.2", "detail": null }
+  { "reason": "health_timeout", "seconds": 120, "freeBytes": null, "exitCode": null, "previous": "1.3.2",
+    "address": null, "mac": null, "network": null, "port": null, "field": null, "by": null, "name": null, "detail": null }
   ```
 
   | `reason` | Kinds | Numbers |
   | --- | --- | --- |
   | `download_failed` | install, upgrade, package_upgrade | |
   | `disk_full` | install, upgrade, package_upgrade | `freeBytes` |
-  | `port_in_use` | install, apply | |
+  | `port_in_use` | install, apply, ports | `port` when known; `field`, `by`, `name` (ports) |
+  | `address_in_use` | install, apply | `address`, `mac` (a device on the network) or `detail` (a container) |
+  | `address_timeout` | install, apply, ports, upgrade (DHCP) | `seconds` |
+  | `network_missing` | install, apply | `network` (the interface) |
   | `folder_unwritable` | install, apply | |
-  | `health_timeout` | install, apply, upgrade | `seconds` |
-  | `out_of_memory` | install, apply, upgrade | `freeBytes` (memory) |
-  | `exited` | install, apply, upgrade, start, restart | `exitCode` |
+  | `health_timeout` | install, apply, ports, upgrade | `seconds` |
+  | `out_of_memory` | install, apply, ports, upgrade | `freeBytes` (memory) |
+  | `exited` | install, apply, ports, upgrade, start, restart | `exitCode` |
   | `checksum_mismatch` | package_upgrade | |
   | `signature_refused` | package_upgrade (QTS refuses packages without a valid signature unless App Center allows them) | |
   | `install_failed` | package_upgrade | |
@@ -281,6 +327,8 @@ does not show, so it cannot be removed there by mistake. The page says so.
   | `unknown` | every kind | |
 
   `previous` is the version (upgrade) that runs again after a rollback.
+  `address_in_use` and `network_missing` are found before the old container
+  is touched, so the job is `failed` with nothing changed.
   `detail` is a Msg with what the manager knows beyond the reason (Docker's
   text in `{error}`, a path), or `null`. The page words each reason itself
   and adds `detail` under it.
@@ -289,7 +337,7 @@ does not show, so it cannot be removed there by mistake. The page says so.
   | Kind | `result` |
   | --- | --- |
   | `install` | `{ "version": "1.3.2" }` |
-  | `apply` | `{ "changed": ["port"] }` (`folders`, `port`, `user`) |
+  | `apply`, `ports` | `{ "changed": ["ports"], "restartedAt": "2026-11-24T02:25:06Z", "downtimeSeconds": 31 }` (`network`, `ports`, `folders`, `certificates`, `extra`, `user`) |
   | `upgrade` | `{ "version": "1.4.0", "restartedAt": "2026-11-24T02:25:06Z", "downtimeSeconds": 108 }` |
   | `package_upgrade` | `{ "version": "1.2.0" }` |
   | `start`, `stop`, `restart` | `{}` |
@@ -304,13 +352,18 @@ Jobs are kept for 7 days, across restarts of the NAS and upgrades of the
 package. A job file whose worker died reads as `failed` with reason
 `unknown`.
 
-Steps by kind (the `label` keys; the manager may skip a step, never reorder):
+Steps by kind (the `label` keys; the manager may skip a step, never reorder).
+With an address from the router (DHCP), `install`, `apply`, `ports` and
+`upgrade` have `address`: Get an address from the router, before `verify`
+(Docker's start returns once the router has answered, about 40 seconds; 90
+at most).
 
 | Kind | Steps (`key`: label) |
 | --- | --- |
-| `install` | `folders`: Prepare the folders · `download`: Download the image · `create`: Create the container · `verify`: Make sure it works |
-| `apply` | `stop`: Stop the container · `create`: Create the container with the new settings · `verify`: Make sure it works · `cleanup`: Remove the old container; on failure the last becomes `rollback`: Switch back to the previous settings |
-| `upgrade` (origin `page`) | `download`: Download the image · `create`: Create the new container · `verify`: Make sure it works · `cleanup`: Remove the old container; on failure the last becomes `rollback`: Switch back to {version} |
+| `install` | `folders`: Prepare the folders · `download`: Download Vault for iCloud · `create`: Create the container · `verify`: Make sure it works; on failure a `remove` step (Remove the container that did not start) replaces what will not run |
+| `apply` | `stop`: Stop the current container and keep it aside · `create`: Create the container with the new settings · `verify`: Make sure it works · `cleanup`: Remove the old container; on failure the last becomes `rollback`: Switch back to the previous settings |
+| `ports` | `check`: Check the new ports · `stop`, `create`: Create the container with the new ports · `verify` · `cleanup`, as `apply` |
+| `upgrade` (origin `page`) | `download`: Download Vault for iCloud · `create`: Create the new container · `verify`: Make sure it works · `cleanup`: Remove the old container; on failure the last becomes `rollback`: Switch back to {version} |
 | `upgrade` (origin `service`) | as above, with `prepare`: Wait for Vault for iCloud to get ready, after `download` |
 | `package_upgrade` | `download`: Download the package · `verify`: Check the file · `install`: Install · `reload`: Reload this page |
 | `start` / `stop` / `restart` | `start`: Start the container / `stop`: Stop the container / `restart`: Restart the container |
@@ -342,6 +395,10 @@ All paths are relative to `/IcloudVault/api/v1`.
 | `POST /fs/mkdir` | `{ "path": "/share/Photos/iCloud" }` | `{ "path" }` |
 | `POST /check/folders` | `{ "config": Config }` | [Folder notes](#post-checkfolders) |
 | `POST /check/port` | `{ "port": 8484 }` | [Port check](#post-checkport) |
+| `POST /check/ip` | `{ "iface": "bond0", "ip": "192.168.1.50" }` | [Address check](#post-checkip) |
+| `GET /networks` | | [Networks](#get-networks) |
+| `GET /network/mapping?httpPort=80&httpsPort=443` | | [Mapping](#get-networkmapping) |
+| `POST /service/address/seen` | | `{}` (see [`GET /service`](#get-service)) |
 | `GET /nas/users` | | [NAS users](#get-nasusers) |
 
 Every `202` answer starts a job; while one runs, every endpoint that would
@@ -375,6 +432,8 @@ Installed:
   "installed": true,
   "container": Container,
   "config": Config,
+  "address": { "ip": "192.168.1.50", "since": "2026-11-24T02:16:40Z", "moved": null, "network": Network },
+  "https": null,
   "setupCode": "7KQ2-RM9X-HN3S",
   "job": Job | null
 }
@@ -387,6 +446,8 @@ Not installed (no container with the package's label):
   "installed": false,
   "container": null,
   "config": null,
+  "address": null,
+  "https": null,
   "setupCode": null,
   "job": null,
   "defaults": Config,
@@ -396,6 +457,18 @@ Not installed (no container with the package's label):
 }
 ```
 
+- `address`: where the website is. With the NAS's address `ip`, `since`,
+  `moved` and `network` are `null`: the page uses the host name it was
+  opened with. With an own address: `ip` is the fixed address, or the one
+  the router gave (`null` while the container is not running); `network` is
+  the interface (as in `GET /networks`, `null` when it is gone). With DHCP,
+  `since` is when the address was first seen, and `moved` (`{ "from":
+  "192.168.1.48", "at": time }`) says the router has given another one since,
+  until the page sends `POST /service/address/seen`. A change made in the
+  settings starts afresh.
+- `https`: what the service reports of its HTTPS; always `null` for now
+  (the service has no report yet), and the page says to look on the
+  website.
 - `setupCode`: read from `<data folder>/setup-code` on the host while the
   website has no administrator yet (the file exists), else `null`. The page
   shows it with a copy button.
@@ -403,8 +476,11 @@ Not installed (no container with the package's label):
   its log, or `null`. The page opens it.
 - `defaults`: what the wizard starts from: `/share/Container/icloud-vault/data`,
   `…/cache`, `/share/Container/icloud-vault/icloud` (or the folders of the
-  largest volume when `Container` does not exist), port 8484 (or the next free
-  one) and the first user that is not `admin`.
+  first shared folder when `Container` does not exist), the NAS's address
+  with 8484 and 8485 (or the next free pair) on both sides, the default
+  interface, the MAC address an own address would get (made the first time
+  and kept, so the wizard can show it) and the first user that is not
+  `admin`.
 - `previous`: the config the manager kept from the last container that went
   away, so that installing again offers the same folders and port, with
   `previousKind` saying why: `removed` (`DELETE /service`, or the container
@@ -535,26 +611,86 @@ The folder rules for a whole config, plus what the manager finds on the disk.
 {
   "fields": {
     "folders.data": { "level": "info", "msg": { "key": "This folder already holds Vault for iCloud data (version {version}); the new container continues with it", "args": { "version": "1.3.2" } } },
-    "folders.photos.0.host": { "level": "warning", "msg": { "key": "The run-as user can't write to this folder yet; the install gives it to that user" } }
+    "folders.photos.0.host": { "level": "warning", "msg": { "key": "The run-as user can't write to this folder yet; the install gives it to that user" } },
+    "folders.certificates": { "level": "info", "msg": { "key": "Found {count} certificate or key files, such as {fileName}; the run-as user {user} can read them.", "args": { "count": 3, "fileName": "fullchain.pem", "user": "photos" } } },
+    "folders.extra.0.host": { "level": "warning", "msg": { "key": "This is a link to the NAS system folder {target}. It can be added, read-only.", "args": { "target": "/etc/config/stunnel" } }, "readOnly": true }
   }
 }
 ```
 
 `level` is `error` (the config would be refused), `warning` or `info`. Only
-fields with something to say are listed.
+fields with something to say are listed. For the certificate folder the
+manager looks only at what it can: the `.pem`, `.crt`, `.cer` and `.key`
+files in it and whether the run-as user may read them by their owner and
+mode (it does not read certificates; the website checks them). For an
+other folder it says whether the run-as user may read it; `readOnly: true`
+marks a folder that can only be mounted read-only. A `{kind}` argument is
+`data`, `cache`, `backup`, `certificates` or `other`, a `{what}` argument
+`data`, `cache`, `backups` or `temporary`; the page words them.
 
 ### `POST /check/port`
 
+The NAS's side of a mapping.
+
 ```json
-{ "valid": true, "available": false, "usedBy": { "kind": "qts", "name": "QTS" }, "msg": { "key": "QTS uses this port" } }
+{ "valid": true, "available": false, "usedBy": { "kind": "qts", "name": "QTS" }, "msg": { "key": "QTS's own pages use this port. Choose another one." } }
 ```
 
-- `valid` is `false` outside 1024–65535 (`msg`: `Enter a port from {min} to {max}`).
+- `valid` is `false` below 1024 (`msg`: `The NAS keeps the ports below 1024 for itself. Enter one from 1024 to 65535.`)
+  and outside 1–65535 (`Enter a port from {min} to {max}`).
 - `usedBy.kind`: `qts` (QTS's own web, file and system services), `container`
-  (a container on either Docker daemon publishes it; `name`), `process`
-  (another program listens on it; `name` when known). The installed
-  container's own port counts as free.
+  (a container on either Docker daemon publishes it, or would when it
+  starts; `name`), `process` (another program listens on it; `name` when
+  known). This package's containers count as free.
 - `msg` says what to do; with `available: true` it is `This port is free`.
+
+### `POST /check/ip`
+
+A fixed address on an interface, as the page types it (the page waits for
+a pause in the typing; the answer takes up to about three seconds).
+
+```json
+{ "valid": true, "available": false, "reason": "lan", "msg": { "key": "A device is using this address right now (MAC address {mac}). Choose another one.", "args": { "mac": "a4:83:e7:12:9c:01" } }, "mac": "a4:83:e7:12:9c:01", "name": null }
+```
+
+- `valid` is `false` for what the address itself breaks (its form, the
+  subnet, the network's own addresses, the NAS's, the router's), with the
+  reason in `msg`.
+- `reason`: `null` (free: `No device is using this address right now`),
+  `container` (another container on either Docker is set to it or has it,
+  stopped ones too; `name`), `lan` (a device answered the NAS's ARP probe;
+  `mac`, and `name` when it is a container), `unchecked` (the NAS could not
+  ask; `available` stays `true` and the install asks again). This package's
+  own containers and MAC addresses do not count.
+- Nobody answering means no device that is on now uses it; one that is off
+  or asleep does not answer. The install and apply jobs ask again before
+  anything changes.
+
+### `GET /networks`
+
+The interfaces an own address can be on, from Container Station's
+`qnetwork-tool vswitch list` (or `ethernet list` without virtual switches):
+
+```json
+{ "networks": [ { "iface": "bond0", "name": "Adapter 1+2", "switchName": "Virtual Switch 1", "subnet": "192.168.1.0/24",
+  "gateway": "192.168.1.1", "nasAddress": "192.168.1.20", "first": "192.168.1.1", "last": "192.168.1.254", "default": true } ] }
+```
+
+Only interfaces of a virtual switch (or with an address) are listed;
+`subnet`, `gateway`, `first` and `last` may be `null` (then only DHCP
+works there). An empty list (no Container Station, no interface) means the
+page cannot offer an own address.
+
+### `GET /network/mapping`
+
+The NAS's side a mapping of `httpPort` and `httpsPort` starts from, when
+the settings move Vault for iCloud to the NAS's address: the same numbers
+when the NAS can use them (1024 or more, free), else 8484 and 8485 or the
+next free pair.
+
+```json
+{ "nasHttpPort": 8484, "nasHttpsPort": 8485 }
+```
 
 ### `GET /nas/users`
 
@@ -590,7 +726,7 @@ Started on the page (`POST /upgrades`), the manager:
 
 A pull that fails ends the job `failed` with nothing changed.
 
-### Upgrades the service asks for
+### What the service asks for
 
 The website's "Upgrade" (About and updates) reaches the manager through the
 protocol. Each protocol upgrade is a job of this API with `origin: "service"`
@@ -617,6 +753,20 @@ to anything else. The two views of the job:
   `409 {"code": "busy"}`, and the reverse.
 - The page offers nothing during `waiting` but the progress: the service
   drives that part, and gives up after 30 minutes on its own.
+
+New ports (protocol `POST /network/ports`, capability `ports` in
+`GET /info`) are a job of kind `ports`, `origin: "service"`, with the
+service's id; `ports` holds the four ports before and after (the NAS side
+follows a port of the website's pair when it was the same number, else it
+stays). The job waits (`waiting`, protocol `ready`) for the service's
+`proceed`, at most 60 seconds (`cancelled`, nothing changed), then checks
+the ports again (step `check`; one taken in the meantime ends it `failed`,
+`port_in_use`) and recreates the container as `apply` does. Protocol
+`step`: `check`; `stop`; `start` for `create` and `address`; `verify`;
+`rollback`. The protocol's `failure` carries `field`, `port`, `by` and
+`name` for `port_in_use`; reasons the protocol does not know are
+`unknown`. The page shows the job like any other, as asked for by the
+website, and its settings and status follow the new ports when it ends.
 
 ### This package
 
@@ -687,14 +837,46 @@ Every Msg key the manager sends, by where it appears. Placeholders as listed.
 - `This folder already holds Vault for iCloud data; the new container continues with it`
 - `This folder is not empty; Vault for iCloud adds its own files next to what is there`
 - `The run-as user can't write to this folder yet; the install gives it to that user`
+- `This folder does not exist. Create it in File Station, or choose another one.`
+- `This is a {kind} folder; it can't also be the certificate folder. Put the certificate in another folder.`
+- `The {kind} folder {path} is inside this folder. Chosen folders can't contain each other; choose another one.`
+- `This folder is inside the {kind} folder, so Vault for iCloud already sees it, at {path}. There is no need to add it.`
+- `This folder is inside the data folder, so Vault for iCloud already reads it, as {path}. Leave this field empty.`
+- `Found {count} certificate or key files, such as {fileName}; the run-as user {user} can read them.`
+- `This folder has no .pem, .crt, .cer or .key files. You can enter it and put the certificate in later, or enter the folder that holds it.`
+- `The run-as user {user} can't read {fileName}, so HTTPS can't start with it. Give {user} read access in File Station, then press “Check again”.`
+- `This is a link to the NAS system folder {target}, whose files only admin can read, not the run-as user {user}. Copy the certificate to a shared folder {user} can read.`
+- `This is a link to the NAS system folder {target}. It can be added, read-only.`
+- `The folder exists; the run-as user {user} can read it.`
+- `The run-as user {user} can't read this folder yet. Give it read access in File Station.`
+- `The place starts with /, for example /mnt/import.`
+- `/certs is kept for the HTTPS certificate folder. Choose another one, for example {example}.`
+- `{path} is where Vault for iCloud keeps its {what}. Choose another one, for example {example}.`
+- `Places under {root} are needed to run Vault for iCloud. Choose another one, for example {example}.`
+- `Another folder above already uses {path}. Choose another one, for example {example}.`
 - `A folder with this name already exists`
 - `A folder name can't contain / or start with a dot`
 - `Enter a port from {min} to {max}`
-- `QTS uses this port`
-- `Another container uses this port ({name})`
-- `Another program on the NAS uses this port ({name})`
-- `Another program on the NAS uses this port`
 - `This port is free`
+- `QTS's own pages use this port. Choose another one.`
+- `The container {name} uses this port. Choose another one.`
+- `Another program on the NAS uses this port. Choose another one.`
+- `The NAS keeps the ports below 1024 for itself. Enter one from 1024 to 65535.`
+- `The website and HTTPS can't use the same port on the NAS.`
+- `The website and HTTPS can't use the same port.`
+- `Choose a network`
+- `The NAS no longer has the network {network}. Choose a network again in Settings, or use the NAS's address.`
+- `Enter an address, for example 192.168.1.50.`
+- `An address looks like 192.168.1.50: four numbers from 0 to 255.`
+- `This network has no subnet for a fixed address. Choose Automatic (DHCP) instead.`
+- `This address is not on {network}'s network. Use one from {first} to {last}.`
+- `The network keeps this address for itself. Use one from {first} to {last}.`
+- `This is the NAS's own address. To share it, choose “Use the NAS's address” instead.`
+- `This is the router's address. Choose another one.`
+- `The container {name} already uses this address. Choose another one.`
+- `A device is using this address right now (MAC address {mac}). Choose another one.`
+- `Can't check right now whether another device uses this address. You can go on; the install checks again.`
+- `No device is using this address right now`
 - `Choose a NAS user`
 - `This NAS user no longer exists`
 - `GitHub could not be reached`
@@ -703,10 +885,15 @@ Every Msg key the manager sends, by where it appears. Placeholders as listed.
 ### Job steps and details
 
 - `Prepare the folders`
-- `Download the image`
+- `Download Vault for iCloud`
 - `Create the container`
 - `Create the new container`
 - `Create the container with the new settings`
+- `Create the container with the new ports`
+- `Check the new ports`
+- `Stop the current container and keep it aside`
+- `Get an address from the router`
+- `Remove the container that did not start`
 - `Make sure it works`
 - `Remove the old container`
 - `Switch back to {version}`
@@ -722,7 +909,17 @@ Every Msg key the manager sends, by where it appears. Placeholders as listed.
 - `Remove the container`
 - `{sizeBytes}, {seconds} seconds`
 - `{doneBytes} of {totalBytes}`
-- `Keeps the folders, port and run-as user`
+- `Keeps the folders, network and run-as user`
+- `Kept as {name}`
+- `On {network}, MAC address {mac}`
+- `Website {http}, HTTPS {https}`
+- `Usually about 40 seconds; waited {seconds} so far`
+- `The router gave {address}`
+- `The router gave no address within {seconds} seconds`
+- `No program on the NAS uses {port}`
+- `No program on the NAS uses {port} or {other}`
+- `The ports on the NAS stay as they are`
+- `The folders and the downloaded Vault for iCloud stay`
 - `Waiting for the health check, {seconds} / {limit} seconds`
 - `Passed the health check in {seconds} seconds`
 - `Did not pass the health check within {seconds} seconds`
@@ -742,6 +939,14 @@ Every Msg key the manager sends, by where it appears. Placeholders as listed.
 - `Downloading {image}`
 - `Downloaded {sizeBytes}`
 - `Created the container {name}`
+- `Using the network {name} ({network})`
+- `Created the network {name} ({network})`
+- `The container {name} already uses {address}`
+- `A device answers at {address} (MAC address {mac})`
+- `No device answers at {address}`
+- `Could not ask whether a device uses {address}; going on`
+- `Started the container; waiting for the router to give an address`
+- `Removed the container that did not start`
 - `Started the container; waiting for its health check`
 - `Passed the health check`
 - `Done`
@@ -766,6 +971,11 @@ Every Msg key the manager sends, by where it appears. Placeholders as listed.
 - `Waiting for Vault for iCloud to pause its syncs and back up its database`
 - `Vault for iCloud is ready; replacing the container`
 - `Vault for iCloud cancelled the upgrade`
+- `Vault for iCloud asked for new ports: website {http}, HTTPS {https}`
+- `Vault for iCloud paused its syncs; changing the ports`
+- `Vault for iCloud did not go on; nothing changed`
+- `Checked {port}: free`
+- `Checked {port}: it is in use`
 - `Upgrading this package: {from} → {to}`
 - `Downloading {fileName}`
 - `SHA-256 matches the published checksum`
@@ -791,10 +1001,14 @@ What the manager does beyond the contract above, for whoever changes it
   handed over), `resume` (below) and a command line for an administrator's
   shell: `icloud-vault-manager api GET /service`, `check-updates`,
   `--version`. It is a static x86_64 program; its only libraries are
-  serde, serde_json, libc and sha2.
+  serde, serde_json, libc and sha2. The programs it runs are QTS's installer
+  (a package upgrade) and Container Station's `qnetwork-tool`, with an argv,
+  never through a shell.
 - **Data.** `<Install_Path>/data/` (root only): `jobs/` (a job's file and its
   log, one JSON entry per line), `state/updates.json`, `state/previous.json`,
-  `state/plan.json`, `run/` (the lock, the session cache, scratch files).
+  `state/plan.json`, `state/mac.json` (the MAC address a new own address
+  gets), `state/address.json` (the address last seen with DHCP), `run/` (the
+  lock, the session cache, scratch files).
   `state/settings.json` may hold `managerUrl` to override the address below.
 - **One job at a time.** Every job, whatever its kind or origin, holds one
   `flock`; a job whose worker died reads as `failed` (`unknown`). Page jobs
@@ -805,10 +1019,40 @@ What the manager does beyond the contract above, for whoever changes it
   environment). The manager reads it back from the container's environment,
   so a reinstalled package without its data folder still knows it.
 - **Where the service reaches the manager:** `ICV_QPKG_MANAGER_URL` is
-  `http://<gateway of system-docker's bridge network>:<QTS's HTTP port
-  (System › Web Access Port)>/IcloudVault/api/service/v1`. The service
-  follows no redirects and trusts no QTS certificate, so a QTS that sends
-  its HTTP port to HTTPS keeps the service from reaching the manager.
+  `http://<host>:<QTS's HTTP port (System › Web Access Port)>/IcloudVault/api/service/v1`,
+  where the host is, with the NAS's address, the gateway of
+  system-docker's bridge network, and with an own address the NAS's own
+  address on that interface (a `qnet` container and the NAS reach each
+  other). It is fixed when the container is made: a NAS whose own address
+  changes needs an apply (or upgrade) before the website reaches it again.
+  The service follows no redirects and trusts no QTS certificate, so a QTS
+  that sends its HTTP port to HTTPS keeps the service from reaching the
+  manager.
+- **Networks.** The interfaces come from `qnetwork-tool` (in Container
+  Station's install folder, from `/etc/config/qpkg.conf`): `vswitch list`,
+  one entry per physical interface of a virtual switch, and `arp --iface
+  <switch> --ip <address> --format json --timeout 2` for the probe. A
+  container with an own address joins a `qnet` network on system-docker:
+  one bound to the same interface (in its IPAM or driver options) with the
+  same subnet (fixed) or none (`0.0.0.0/0`, DHCP), or one the manager makes,
+  `qnet-static-<iface>-icv` or `qnet-dhcp-<iface>-icv`, with the interface
+  in both the driver's and the IPAM's options (labelled
+  `icloud-vault-qnap.created=1`; the manager never removes networks). The
+  endpoint gets `IPAMConfig.IPv4Address` (fixed) and `MacAddress`; the
+  Engine API is `/v1.44` because older versions drop the endpoint's MAC
+  address. The two Docker daemons do not share the address book of their
+  `qnet` networks, so addresses and MAC addresses are checked against the
+  containers of both, stopped ones too.
+- **Recreating with an own address.** The old container's restart policy
+  becomes `no` before it is renamed aside, or the NAS's next boot would
+  start it and fight for the address. A new fixed address is checked once
+  more (containers, then the ARP probe) before the old container is
+  stopped. With DHCP, Docker's start answers once the router has given an
+  address (about 40 seconds); after 90 seconds without one the job fails
+  (`address_timeout`) and switches back. The health check runs inside the
+  container, so it does not depend on the network; the manager itself never
+  connects to the container (the setup code is a file in the data folder),
+  which keeps working with an own address.
 - **The image an install pulls** is `ghcr.io/ctsite/icloud-vault:<default>`
   by tag, or by digest when the package was built with one
   (`ICVQ_DEFAULT_DIGEST`); upgrades always go by the digest of a release.
@@ -849,7 +1093,7 @@ What the manager does beyond the contract above, for whoever changes it
   and the package does not start.
 - **Stand-ins.** Debug builds read switches the tests use (`ICVQ_ROOT` for a
   scratch host, `ICVQ_QTS_AUTH`, `ICVQ_GITHUB_API`, `ICVQ_REGISTRY`,
-  `ICVQ_TEST_*`); release builds ignore them. `ICVQ_DATA`,
+  `ICVQ_QNETWORK_TOOL`, `ICVQ_TEST_*`); release builds ignore them. `ICVQ_DATA`,
   `ICVQ_DOCKER_SOCK` and `ICVQ_CS_DOCKER_SOCK` work in every build.
 
 ## Security headers

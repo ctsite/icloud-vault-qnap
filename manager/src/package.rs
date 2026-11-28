@@ -246,7 +246,9 @@ pub fn continue_plan(store: &Store) {
     let cache = updates::cached(store);
     let release = cache.service_releases.iter().find(|r| r.version == plan.to.service).cloned();
     let d = crate::docker::Docker::from_env();
-    let from = service::managed(&d, crate::config::NAME).ok().flatten().map(|i| service::version_of(&i));
+    let installed = service::managed(&d, crate::config::NAME).ok().flatten();
+    let from = installed.as_ref().map(service::version_of);
+    let dhcp = installed.as_ref().and_then(crate::config::config_of).is_some_and(|c| c.network.dhcp());
     let (Some(release), Some(from)) = (release, from) else {
         store.remove("plan");
         return;
@@ -266,6 +268,8 @@ pub fn continue_plan(store: &Store) {
             to: Some(release.version.clone()),
             plan: Some(PlanRef { id: plan.id.clone(), step: 2, of: 2, next: None }),
             params: json!({ "image": if supported { release.image.clone() } else { String::new() } }),
+            address: dhcp,
+            ports: None,
         },
     );
     let mut plan = plan;

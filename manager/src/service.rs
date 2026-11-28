@@ -1,13 +1,17 @@
-//! The service's container as the page sees it: `GET /service`, its resource use, its log, the port check.
+//! The service's container as the page sees it: `GET /service`, its resource use, its log; the NAS around it (the
+//! ports, the addresses and MAC addresses of the other containers, the networks) and the checks that ask about it.
 
-use crate::config::{self, Config, LABEL_MANAGED, NAME, PREVIOUS_NAME};
+use crate::config::{self, Config, LABEL_MANAGED, NAME, PREVIOUS_NAME, World};
 use crate::docker::{self, Docker, Listed};
 use crate::error::ApiError;
 use crate::msg::Msg;
+use crate::net::{self, Interface, Probe};
 use crate::store::Store;
+use crate::sys::NasUser;
 use crate::util;
 use crate::{dbfile, jobs, sys};
 use serde_json::{Value, json};
+use std::cell::OnceCell;
 use std::time::Duration;
 
 pub const REPOSITORY: &str = "ghcr.io/ctsite/icloud-vault";
@@ -17,7 +21,7 @@ pub const ALLOWED_REPOSITORIES: [&str; 2] = ["ghcr.io/ctsite/icloud-vault", "doc
 /// The version of the service this package installs, unless a build says otherwise (`ICVQ_DEFAULT_IMAGE`).
 pub const DEFAULT_IMAGE: &str = match option_env!("ICVQ_DEFAULT_IMAGE") {
     Some(v) if !v.is_empty() => v,
-    _ => "0.1.0",
+    _ => "0.1.1",
 };
 /// The digest of that version's image, when the build knows it (`ICVQ_DEFAULT_DIGEST`, `sha256:…`).
 pub const DEFAULT_DIGEST: Option<&str> = match option_env!("ICVQ_DEFAULT_DIGEST") {
@@ -27,7 +31,7 @@ pub const DEFAULT_DIGEST: Option<&str> = match option_env!("ICVQ_DEFAULT_DIGEST"
 /// The image versions this package can run (`ICVQ_SUPPORTED_IMAGES`).
 pub const SUPPORTED_IMAGES: &str = match option_env!("ICVQ_SUPPORTED_IMAGES") {
     Some(v) if !v.is_empty() => v,
-    _ => ">=0.1.0, <0.2.0",
+    _ => ">=0.1.1, <0.2.0",
 };
 
 /// The image reference an install pulls: by digest when the build pinned one, else by tag.
@@ -144,10 +148,13 @@ pub fn view(store: &Store, d: &Docker) -> Result<Value, ApiError> {
     if let Some(i) = managed(d, NAME)? {
         let config = config::config_of(&i);
         let code = config.as_ref().and_then(|c| dbfile::setup_code(&sys::host(&c.folders.data)));
+        let address = config.as_ref().map(|c| address_view(store, &i, c));
         return Ok(json!({
             "installed": true,
             "container": container_view(&i),
             "config": config,
+            "address": address,
+            "https": null,
             "setupCode": code,
             "job": job,
         }));
@@ -155,17 +162,86 @@ pub fn view(store: &Store, d: &Docker) -> Result<Value, ApiError> {
     let (prev, kind) = previous(store);
     let (repo, reference) = default_reference();
     let size = crate::updates::cached(store).default_image_size;
+    let live = Live::new(d);
     Ok(json!({
         "installed": false,
         "container": null,
         "config": null,
+        "address": null,
+        "https": null,
         "setupCode": null,
         "job": job,
-        "defaults": config::defaults(|p| port_problem(d, p, None)),
+        "defaults": config::defaults(&live, remembered_mac(store, &live)),
         "previous": prev,
         "previousKind": if prev.is_some() { kind } else { None },
         "image": { "version": DEFAULT_IMAGE, "reference": reference_string(&repo, &reference), "sizeBytes": size.unwrap_or(0) },
     }))
+}
+
+/// The MAC address an own address gets: made the first time it is asked for, then kept (`state/mac.json`), so the
+/// install shows the one the container will have.
+pub fn remembered_mac(store: &Store, world: &dyn World) -> String {
+    if let Some(m) = store.read::<Value>("mac").and_then(|v| v["mac"].as_str().and_then(net::normalize_mac)) {
+        return m;
+    }
+    let mac = config::mac_for(world, "", None);
+    let _ = store.write("mac", &json!({ "mac": mac }));
+    mac
+}
+
+/// The address the container has on its own network now (the one Docker gave it, or the fixed one it is set to).
+pub fn own_address(i: &Value) -> Option<String> {
+    let network = i["HostConfig"]["NetworkMode"].as_str().unwrap_or("");
+    let eps = docker::endpoints(&i["NetworkSettings"]["Networks"]);
+    let ep = eps.iter().find(|e| e.network == network).or(eps.first())?;
+    [&ep.address, &ep.configured].into_iter().find(|a| !a.is_empty()).cloned()
+}
+
+/// Where the website is (docs/api.md, `GET /service`): with an own address, the address the container has, since
+/// when (DHCP), and whether the router has changed it since it was last seen, until the page says it has been seen.
+fn address_view(store: &Store, i: &Value, c: &Config) -> Value {
+    let n = &c.network;
+    if !n.own() {
+        return json!({ "ip": null, "since": null, "moved": null, "network": null });
+    }
+    let network = net::interfaces().into_iter().find(|f| f.iface == n.iface);
+    let running = i["State"]["Running"].as_bool() == Some(true);
+    let ip = if n.dhcp() { own_address(i).filter(|_| running) } else { Some(n.ip.clone()) };
+    let mut seen: Value = store.read("address").unwrap_or(json!({}));
+    if n.dhcp()
+        && let Some(now) = &ip
+    {
+        let last = seen["ip"].as_str().unwrap_or("").to_string();
+        if last != *now {
+            if !last.is_empty() {
+                seen["moved"] = json!({ "from": last, "at": util::now_rfc3339() });
+            }
+            seen["ip"] = json!(now);
+            seen["since"] = json!(util::now_rfc3339());
+            let _ = store.write("address", &seen);
+        }
+    }
+    json!({
+        "ip": ip,
+        "since": if n.dhcp() { seen["since"].clone() } else { Value::Null },
+        "moved": if n.dhcp() { seen["moved"].clone() } else { Value::Null },
+        "network": network,
+    })
+}
+
+/// `POST /service/address/seen`: the page has shown that the router changed the address.
+pub fn address_seen(store: &Store) -> Value {
+    let mut seen: Value = store.read("address").unwrap_or(json!({}));
+    if seen.get("moved").is_some_and(|m| !m.is_null()) {
+        seen["moved"] = Value::Null;
+        let _ = store.write("address", &seen);
+    }
+    json!({})
+}
+
+/// Forgets the address last seen (the settings changed it on purpose).
+pub fn forget_address(store: &Store) {
+    store.remove("address");
 }
 
 /// `GET /service/stats`.
@@ -254,52 +330,177 @@ pub fn log_file(d: &Docker) -> Result<(String, Vec<u8>), ApiError> {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Ports
+// The NAS around the container
 
-/// Who uses `port`, or `None` when it is free. The container this package installed counts as free (`own`).
-pub fn port_user(d: &Docker, port: u16, own: Option<&str>) -> Option<(&'static str, Option<String>, Msg)> {
-    let own_id = own.map(str::to_string).or_else(|| managed(d, NAME).ok().flatten().and_then(|i| i["Id"].as_str().map(str::to_string)));
-    let mut daemons = vec![Docker::from_env()];
-    daemons.extend(Docker::container_station());
-    for daemon in &daemons {
-        for c in daemon.list().unwrap_or_default() {
-            if c.ports.contains(&port) && own_id.as_deref() != Some(c.id.as_str()) && c.label(LABEL_MANAGED) != Some("1") {
-                let m = msg!("Another container uses this port ({name})", name = &c.name);
-                return Some(("container", Some(c.name), m));
-            }
-            if c.ports.contains(&port) && c.label(LABEL_MANAGED) == Some("1") {
-                // This package's own container (or the one kept aside): free for it.
-                return None;
-            }
+/// Who uses `port` on the NAS, or `None` when it is free. This package's containers count as free.
+pub fn port_user(containers: &[Listed], port: u16) -> Option<(&'static str, Option<String>, Msg)> {
+    let qts = || Some(("qts", Some("QTS".to_string()), msg!("QTS's own pages use this port. Choose another one.")));
+    for c in containers {
+        if c.ports.contains(&port) && c.label(LABEL_MANAGED) != Some("1") {
+            let m = msg!("The container {name} uses this port. Choose another one.", name = &c.name);
+            return Some(("container", Some(c.name.clone()), m));
         }
     }
     match sys::listener(port) {
-        Some(name) if name.as_deref().is_some_and(sys::is_qts_program) => Some(("qts", Some("QTS".into()), msg!("QTS uses this port"))),
-        Some(_) if sys::qts_ports().contains(&port) => Some(("qts", Some("QTS".into()), msg!("QTS uses this port"))),
-        Some(Some(name)) => Some(("process", Some(name.clone()), msg!("Another program on the NAS uses this port ({name})", name = name))),
-        Some(None) => Some(("process", None, msg!("Another program on the NAS uses this port"))),
-        None if sys::qts_ports().contains(&port) => Some(("qts", Some("QTS".into()), msg!("QTS uses this port"))),
+        Some(name) if name.as_deref().is_some_and(sys::is_qts_program) => qts(),
+        Some(_) if sys::qts_ports().contains(&port) => qts(),
+        Some(name) => Some(("process", name, msg!("Another program on the NAS uses this port. Choose another one."))),
+        None if sys::qts_ports().contains(&port) => qts(),
         None => None,
     }
 }
 
-/// The port's problem for a config, or `None` when it can be used.
-pub fn port_problem(d: &Docker, port: u16, own: Option<&str>) -> Option<Msg> {
-    if port < config::MIN_PORT {
-        return Some(msg!("Enter a port from {min} to {max}", min = config::MIN_PORT, max = config::MAX_PORT));
-    }
-    port_user(d, port, own).map(|(_, _, m)| m)
-}
-
-/// `POST /check/port`.
+/// `POST /check/port`: the NAS's side of a mapping.
 pub fn check_port(d: &Docker, port: i64) -> Value {
-    if !(i64::from(config::MIN_PORT)..=i64::from(config::MAX_PORT)).contains(&port) {
+    if !(1..=i64::from(config::MAX_PORT)).contains(&port) {
         return json!({ "valid": false, "available": false, "usedBy": null,
             "msg": msg!("Enter a port from {min} to {max}", min = config::MIN_PORT, max = config::MAX_PORT) });
     }
-    match port_user(d, port as u16, None) {
+    if port < i64::from(config::MIN_PORT) {
+        return json!({ "valid": false, "available": false, "usedBy": null,
+            "msg": msg!("The NAS keeps the ports below 1024 for itself. Enter one from 1024 to 65535.") });
+    }
+    match port_user(Live::new(d).containers(), port as u16) {
         Some((kind, name, m)) => json!({ "valid": true, "available": false, "usedBy": { "kind": kind, "name": name }, "msg": m }),
         None => json!({ "valid": true, "available": true, "usedBy": null, "msg": msg!("This port is free") }),
+    }
+}
+
+/// `GET /network/mapping?httpPort=&httpsPort=`: the NAS's side a mapping of these ports would start from.
+pub fn mapping(d: &Docker, http: u16, https: u16) -> Value {
+    let (h, s) = config::nas_ports_for(&Live::new(d), http, https);
+    json!({ "nasHttpPort": h, "nasHttpsPort": s })
+}
+
+/// Where the service reaches this manager from inside a container on `n` (`state/settings.json`'s `managerUrl`
+/// overrides it).
+pub fn manager_url(store: &Store, d: &Docker, n: &config::Network) -> String {
+    let over = store.read::<Value>("settings").and_then(|s| s["managerUrl"].as_str().map(str::to_string));
+    let gateway = d
+        .network("bridge")
+        .ok()
+        .flatten()
+        .and_then(|n| n["IPAM"]["Config"].as_array()?.iter().find_map(|c| c["Gateway"].as_str().map(str::to_string)));
+    let nas = if n.own() { net::interfaces().into_iter().find(|i| i.iface == n.iface).and_then(|i| i.nas_address) } else { None };
+    net::manager_url(over.as_deref(), n.own(), nas.as_deref(), gateway.as_deref(), sys::qts_http_port())
+}
+
+/// The MAC addresses of this package's containers and of the address a new install would have.
+pub fn own_macs(store: &Store, d: &Docker) -> Vec<String> {
+    let mut out = Vec::new();
+    for c in all_managed(d).unwrap_or_default() {
+        out.extend(c.endpoints.iter().map(|e| e.mac.clone()));
+        if let Ok(Some(i)) = d.inspect(&c.id)
+            && let Some(cfg) = config::config_of(&i)
+        {
+            out.push(cfg.network.mac);
+        }
+    }
+    if let Some(m) = store.read::<Value>("mac").and_then(|v| v["mac"].as_str().map(str::to_string)) {
+        out.push(m);
+    }
+    out.retain(|m| !m.is_empty());
+    out
+}
+
+/// `POST /check/ip`: a fixed address on a network, as the page types it.
+pub fn check_ip(store: &Store, d: &Docker, iface: &str, ip: &str) -> Value {
+    let live = Live::new(d);
+    let answer = |valid: bool, available: bool, reason: Option<&str>, m: Msg, mac: Option<String>, name: Option<String>| json!({ "valid": valid, "available": available, "reason": reason, "msg": m, "mac": mac, "name": name });
+    let ifaces = live.interfaces();
+    let Some(on) = ifaces.iter().find(|i| i.iface == iface) else {
+        return answer(false, false, None, msg!("Choose a network"), None, None);
+    };
+    if let Some(m) = net::address_problem(ip, on) {
+        return answer(false, false, None, m, None, None);
+    }
+    let ip = ip.trim().parse::<std::net::Ipv4Addr>().map(|a| a.to_string()).unwrap_or_default();
+    if let Some(name) = net::address_user(&ip, &live.addresses(), &[]) {
+        return answer(true, false, Some("container"), net::used_by_container(name), None, Some(name.to_string()));
+    }
+    match live.probe(on, &ip) {
+        Probe::Answered(mac) if !own_macs(store, d).contains(&mac) => {
+            let by = live.containers().iter().find(|c| c.endpoints.iter().any(|e| e.mac == mac)).map(|c| c.name.clone());
+            answer(true, false, Some("lan"), net::used_on_the_network(&mac), Some(mac), by)
+        }
+        Probe::Unknown => answer(
+            true,
+            true,
+            Some("unchecked"),
+            msg!("Can't check right now whether another device uses this address. You can go on; the install checks again."),
+            None,
+            None,
+        ),
+        _ => answer(true, true, None, msg!("No device is using this address right now"), None, None),
+    }
+}
+
+/// The NAS as Docker and QTS see it now, asked at most once per request.
+pub struct Live<'a> {
+    d: &'a Docker,
+    containers: OnceCell<Vec<Listed>>,
+    interfaces: OnceCell<Vec<Interface>>,
+}
+
+impl<'a> Live<'a> {
+    pub fn new(d: &'a Docker) -> Self {
+        Live { d, containers: OnceCell::new(), interfaces: OnceCell::new() }
+    }
+
+    /// Every container on both daemons. A stopped container's ports are the ones it would publish when it starts.
+    pub fn containers(&self) -> &[Listed] {
+        self.containers.get_or_init(|| {
+            let mut all = Vec::new();
+            let daemons = std::iter::once(self.d.clone()).chain(Docker::container_station());
+            for daemon in daemons {
+                for mut c in daemon.list().unwrap_or_default() {
+                    if c.state != "running"
+                        && c.ports.is_empty()
+                        && let Ok(Some(i)) = daemon.inspect(&c.id)
+                    {
+                        c.ports = docker::bound_ports(&i["HostConfig"]["PortBindings"]);
+                    }
+                    all.push(c);
+                }
+            }
+            all
+        })
+    }
+
+    /// The containers that are not this package's.
+    fn others(&self) -> impl Iterator<Item = &Listed> {
+        self.containers().iter().filter(|c| c.label(LABEL_MANAGED) != Some("1"))
+    }
+}
+
+impl World for Live<'_> {
+    fn port_user(&self, port: u16) -> Option<(&'static str, Option<String>, Msg)> {
+        port_user(self.containers(), port)
+    }
+
+    fn interfaces(&self) -> Vec<Interface> {
+        self.interfaces.get_or_init(net::interfaces).clone()
+    }
+
+    fn addresses(&self) -> Vec<(String, Vec<String>)> {
+        self.others()
+            .map(|c| {
+                let ips = c.endpoints.iter().flat_map(|e| [e.configured.clone(), e.address.clone()]).filter(|a| !a.is_empty()).collect();
+                (c.name.clone(), ips)
+            })
+            .collect()
+    }
+
+    fn macs(&self) -> Vec<String> {
+        self.others().flat_map(|c| c.endpoints.iter().map(|e| e.mac.clone())).filter(|m| !m.is_empty()).collect()
+    }
+
+    fn probe(&self, on: &Interface, ip: &str) -> Probe {
+        net::probe(on, ip)
+    }
+
+    fn users(&self) -> Vec<NasUser> {
+        sys::users()
     }
 }
 

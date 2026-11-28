@@ -1,7 +1,10 @@
 //! Stand-ins for everything around the manager, and a way to run it as QTS's web server does.
 //!
 //! - `FakeDocker`: the Docker Engine API on a Unix socket, with containers whose health check passes, never passes,
-//!   runs out of memory or exits, as the image they run says.
+//!   runs out of memory or exits, as the image they run says, and `qnet` networks whose containers get a fixed
+//!   address or one from a router (after a moment, or never).
+//! - `qnetwork-tool`: a script that prints one virtual switch and answers ARP probes for the devices a test puts on
+//!   the network.
 //! - `FakeQts`: QTS's `authLogin.cgi` (sid `admin` is an administrator, `user` is not).
 //! - `FakeGithub`: GitHub's releases, the downloads and a container registry's manifests, over plain HTTP on
 //!   loopback (the manager reaches them with curl; debug builds only allow that).
@@ -149,7 +152,7 @@ pub struct Image {
     pub schema: Option<u32>,
     /// Writes `/data/setup-code` when it starts.
     pub setup_code: bool,
-    /// Exits with 1 when it is published on this port.
+    /// Exits with 1 when it is published on this port of the NAS.
     pub fails_on_port: Option<u16>,
     pub logs: Vec<String>,
 }
@@ -194,6 +197,31 @@ struct Ctr {
     started: Option<Instant>,
     started_at: String,
     restart_count: i64,
+    /// The address it has on its `qnet` network while it runs.
+    address: String,
+}
+
+impl Ctr {
+    fn network(&self) -> Option<String> {
+        self.body["HostConfig"]["NetworkMode"].as_str().filter(|n| !n.is_empty() && *n != "bridge" && *n != "default").map(str::to_string)
+    }
+    fn host_ports(&self) -> Vec<u16> {
+        self.body["HostConfig"]["PortBindings"]
+            .as_object()
+            .map(|m| m.values().filter_map(|v| v[0]["HostPort"].as_str()?.parse::<u16>().ok()).collect())
+            .unwrap_or_default()
+    }
+    fn endpoint(&self) -> Value {
+        let Some(net) = self.network() else { return json!({}) };
+        let ep = &self.body["NetworkingConfig"]["EndpointsConfig"][&net];
+        let mut m = serde_json::Map::new();
+        m.insert(
+            net,
+            json!({ "IPAMConfig": ep.get("IPAMConfig").cloned().unwrap_or(Value::Null), "IPAddress": if self.running { self.address.clone() } else { String::new() },
+                    "MacAddress": ep["MacAddress"].as_str().unwrap_or("") }),
+        );
+        Value::Object(m)
+    }
 }
 
 #[derive(Default)]
@@ -212,6 +240,12 @@ struct DockerState {
     other: Vec<(String, u16)>,
     /// A port something takes between the check and the start.
     taken_on_start: Option<u16>,
+    networks: Vec<Value>,
+    /// Containers on Container Station's own daemon with an address (name, fixed address, MAC address), stopped.
+    other_addresses: Vec<(String, String, String)>,
+    /// How long the router takes to give an address; `None`: it never does.
+    dhcp: Option<Duration>,
+    next_lease: u8,
 }
 
 pub struct FakeDocker {
@@ -291,7 +325,7 @@ impl DockerState {
         let image = self.image_of(&self.ctrs[i]);
         let c = &mut self.ctrs[i];
         let Some(started) = c.started.filter(|_| c.running) else { return };
-        let port_fail = image.fails_on_port.is_some_and(|p| c.body["HostConfig"]["PortBindings"].get(format!("{p}/tcp")).is_some());
+        let port_fail = image.fails_on_port.is_some_and(|p| c.host_ports().contains(&p));
         let el = started.elapsed();
         let end = match image.health {
             _ if port_fail => Some((1, false)),
@@ -331,6 +365,7 @@ impl DockerState {
             "Image": format!("sha256:{}", c.image.len()),
             "Config": { "Image": c.image, "Env": c.body["Env"], "Labels": labels, "Tty": false },
             "HostConfig": host,
+            "NetworkSettings": { "Networks": c.endpoint() },
             "RestartCount": c.restart_count,
             "State": {
                 "Status": c.status, "Running": c.running, "Restarting": false, "OOMKilled": c.oom, "ExitCode": c.exit_code,
@@ -353,7 +388,8 @@ impl DockerState {
             })
             .unwrap_or_default();
         let ports = if c.running { ports } else { Vec::new() };
-        json!({ "Id": c.id, "Names": [format!("/{}", c.name)], "State": c.status, "Labels": c.body["Labels"], "Ports": ports })
+        json!({ "Id": c.id, "Names": [format!("/{}", c.name)], "State": c.status, "Labels": c.body["Labels"], "Ports": ports,
+                "NetworkSettings": { "Networks": c.endpoint() } })
     }
 }
 
@@ -372,14 +408,32 @@ fn docker_answer(st: &Mutex<DockerState>, req: &Request) -> Response {
     match (req.method.as_str(), p.as_slice()) {
         ("GET", ["version"]) => Response::json(200, json!({ "Version": "27.1.2-fake", "ApiVersion": "1.46" })),
         ("GET", ["info"]) => Response::json(200, json!({ "DockerRootDir": "/" })),
-        ("GET", ["networks", "bridge"]) => {
-            Response::json(200, json!({ "Name": "bridge", "IPAM": { "Config": [{ "Subnet": "172.29.0.0/16", "Gateway": "172.29.0.1" }] } }))
+        ("GET", ["networks"]) => Response::json(200, json!(s.networks)),
+        ("GET", ["networks", name]) => match s.networks.iter().find(|n| n["Name"] == *name) {
+            Some(n) => Response::json(200, n.clone()),
+            None => Response::json(404, json!({ "message": format!("network {name} not found") })),
+        },
+        ("POST", ["networks", "create"]) => {
+            let body = req.json();
+            let name = body["Name"].as_str().unwrap_or("").to_string();
+            if s.networks.iter().any(|n| n["Name"] == name.as_str()) {
+                return Response::json(409, json!({ "message": format!("network with name {name} already exists") }));
+            }
+            if body["Driver"] == "qnet" && body["Options"]["iface"].is_null() {
+                return Response::json(500, json!({ "message": "qnet: the iface option is required" }));
+            }
+            s.networks.push(body);
+            Response::json(201, json!({ "Id": format!("net{}", s.networks.len()) }))
         }
         ("GET", ["containers", "json"]) => {
             let n = s.ctrs.len();
             let mut list: Vec<Value> = (0..n).map(|i| s.listed(i)).collect();
             for (name, port) in s.other.clone() {
                 list.push(json!({ "Id": format!("other-{name}"), "Names": [format!("/{name}")], "State": "running", "Labels": {}, "Ports": [{ "PublicPort": port }] }));
+            }
+            for (name, ip, mac) in s.other_addresses.clone() {
+                list.push(json!({ "Id": format!("other-{name}"), "Names": [format!("/{name}")], "State": "exited", "Labels": {}, "Ports": [],
+                    "NetworkSettings": { "Networks": { "qnet-static-bond0-a1b2c3": { "IPAMConfig": { "IPv4Address": ip }, "IPAddress": "", "MacAddress": mac } } } }));
             }
             Response::json(200, json!(list))
         }
@@ -392,6 +446,11 @@ fn docker_answer(st: &Mutex<DockerState>, req: &Request) -> Response {
             let image = body["Image"].as_str().unwrap_or("").to_string();
             if !s.local.contains_key(&image) {
                 return Response::json(404, json!({ "message": format!("No such image: {image}") }));
+            }
+            if let Some(net) = body["HostConfig"]["NetworkMode"].as_str().filter(|n| *n != "bridge" && *n != "default")
+                && !s.networks.iter().any(|n| n["Name"] == net)
+            {
+                return Response::json(404, json!({ "message": format!("network {net} not found") }));
             }
             s.next += 1;
             let id = format!("{:064x}", 0xc0ffee000u64 + s.next as u64);
@@ -410,6 +469,7 @@ fn docker_answer(st: &Mutex<DockerState>, req: &Request) -> Response {
                 started: None,
                 started_at: String::new(),
                 restart_count: 0,
+                address: String::new(),
             });
             Response::json(201, json!({ "Id": id }))
         }
@@ -424,16 +484,44 @@ fn docker_answer(st: &Mutex<DockerState>, req: &Request) -> Response {
             let Some(i) = s.find(id) else { return not_found(id) };
             match *action {
                 "start" => {
-                    let port = s.ctrs[i].body["HostConfig"]["PortBindings"]
-                        .as_object()
-                        .and_then(|m| m.values().next()?[0]["HostPort"].as_str().map(str::to_string));
-                    if let Some(p) = port.and_then(|p| p.parse::<u16>().ok())
-                        && (s.other.iter().any(|(_, op)| *op == p) || s.taken_on_start == Some(p))
-                    {
-                        return Response::json(
-                            500,
-                            json!({ "message": format!("driver failed programming external connectivity on endpoint icloud-vault: Bind for 0.0.0.0:{p} failed: port is already allocated") }),
-                        );
+                    let c = s.ctrs[i].clone();
+                    for p in c.host_ports() {
+                        if s.other.iter().any(|(_, op)| *op == p) || s.taken_on_start == Some(p) {
+                            return Response::json(
+                                500,
+                                json!({ "message": format!("driver failed programming external connectivity on endpoint icloud-vault: Bind for 0.0.0.0:{p} failed: port is already allocated") }),
+                            );
+                        }
+                    }
+                    if let Some(net) = c.network() {
+                        let fixed = c.body["NetworkingConfig"]["EndpointsConfig"][&net]["IPAMConfig"]["IPv4Address"]
+                            .as_str()
+                            .unwrap_or("")
+                            .to_string();
+                        let address = if fixed.is_empty() {
+                            // The router answers after a while, or never; the lock is not held meanwhile.
+                            let wait = s.dhcp;
+                            drop(s);
+                            match wait {
+                                Some(d) => std::thread::sleep(d),
+                                None => {
+                                    std::thread::sleep(Duration::from_secs(5));
+                                    return Response::json(500, json!({ "message": "qnet: timed out waiting for a DHCP lease" }));
+                                }
+                            }
+                            s = st.lock().unwrap();
+                            s.next_lease += 1;
+                            format!("192.168.1.{}", 100 + s.next_lease)
+                        } else {
+                            if s.ctrs.iter().any(|o| o.id != c.id && o.running && o.network() == Some(net.clone()) && o.address == fixed) {
+                                return Response::json(500, json!({ "message": format!("Address already in use: {fixed}") }));
+                            }
+                            fixed
+                        };
+                        let Some(i) = s.find(id) else { return not_found(id) };
+                        s.ctrs[i].address = address;
+                        s.start(i).unwrap();
+                        return Response::bytes(204, Vec::new());
                     }
                     s.start(i).unwrap();
                     Response::bytes(204, Vec::new())
@@ -535,7 +623,14 @@ impl FakeDocker {
         let sock = dir.join("d.sock");
         let _ = std::fs::remove_file(&sock);
         let listener = UnixListener::bind(&sock).expect("a socket");
-        let state = Arc::new(Mutex::new(DockerState { host_root: host_root.to_path_buf(), ..Default::default() }));
+        let bridge =
+            json!({ "Name": "bridge", "Driver": "bridge", "IPAM": { "Config": [{ "Subnet": "172.29.0.0/16", "Gateway": "172.29.0.1" }] } });
+        let state = Arc::new(Mutex::new(DockerState {
+            host_root: host_root.to_path_buf(),
+            networks: vec![bridge],
+            dhcp: Some(Duration::from_millis(300)),
+            ..Default::default()
+        }));
         let st = state.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
@@ -572,6 +667,32 @@ impl FakeDocker {
     pub fn other_container(&self, name: &str, port: u16) {
         self.state.lock().unwrap().other.push((name.into(), port));
     }
+    /// A stopped container on Container Station's daemon is set to have `ip` with `mac`.
+    pub fn other_address(&self, name: &str, ip: &str, mac: &str) {
+        self.state.lock().unwrap().other_addresses.push((name.into(), ip.into(), mac.into()));
+    }
+    /// How long the router takes to give an address (`None`: it never does).
+    pub fn dhcp(&self, after: Option<Duration>) {
+        self.state.lock().unwrap().dhcp = after;
+    }
+    /// A network that is there already.
+    pub fn add_network(&self, network: Value) {
+        self.state.lock().unwrap().networks.push(network);
+    }
+    pub fn networks(&self) -> Vec<Value> {
+        self.state.lock().unwrap().networks.clone()
+    }
+    /// The address the container `name` has now.
+    pub fn address_of(&self, name: &str) -> String {
+        let s = self.state.lock().unwrap();
+        s.ctrs.iter().find(|c| c.name == name).map(|c| if c.running { c.address.clone() } else { String::new() }).unwrap_or_default()
+    }
+    /// Gives the running container `name` another address, as a router may.
+    pub fn move_address(&self, name: &str, to: &str) {
+        let mut s = self.state.lock().unwrap();
+        let i = s.find(name).unwrap();
+        s.ctrs[i].address = to.into();
+    }
     pub fn creates(&self) -> Vec<Value> {
         self.state.lock().unwrap().creates.clone()
     }
@@ -594,6 +715,12 @@ impl FakeDocker {
         let s = self.state.lock().unwrap();
         let c = s.ctrs.iter().find(|c| c.name == name).expect("the container");
         c.body["Env"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect()
+    }
+    /// Changes a label of a container (as an older package made it).
+    pub fn set_label(&self, name: &str, key: &str, value: &str) {
+        let mut s = self.state.lock().unwrap();
+        let i = s.find(name).unwrap();
+        s.ctrs[i].body["Labels"][key] = json!(value);
     }
     /// Puts a container there directly (as a crashed worker would leave it).
     pub fn rename(&self, from: &str, to: &str) {
@@ -789,10 +916,11 @@ impl Env {
         let docker = FakeDocker::start(&dir, &root);
         let qts = FakeQts::start();
         let github = FakeGithub::start();
-        docker.offer(&format!("{REPO}:0.1.0"), Image { setup_code: true, ..Image::good("0.1.0").schema(4) });
+        docker.offer(&format!("{REPO}:0.1.1"), Image { setup_code: true, ..Image::good("0.1.1").schema(4) });
         let installer = dir.join("installer.sh");
         let env = Env { dir, root, data, docker, qts, github, vars: Mutex::new(Vec::new()) };
         env.write_installer(&installer, 0, "", None);
+        env.write_qnetwork_tool();
         env
     }
 
@@ -811,6 +939,9 @@ impl Env {
             ("ICVQ_TEST_HEALTH_LIMIT".into(), "3".into()),
             ("ICVQ_TEST_STAYS_UP".into(), "3".into()),
             ("ICVQ_TEST_INSTALLER".into(), self.dir.join("installer.sh").display().to_string()),
+            ("ICVQ_QNETWORK_TOOL".into(), self.dir.join("qnet/qnetwork-tool").display().to_string()),
+            ("ICVQ_TEST_ADDRESS_LIMIT".into(), "2".into()),
+            ("ICVQ_TEST_PROCEED_LIMIT".into(), "3".into()),
             ("ICVQ_HOSTNAME".into(), "NAS".into()),
         ];
         v.extend(self.vars.lock().unwrap().iter().cloned());
@@ -839,6 +970,42 @@ impl Env {
         std::fs::write(path, script).unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// The stand-in of Container Station's `qnetwork-tool`: one virtual switch (`vswitch.json`) and the devices that
+    /// answer ARP probes (`arp/<address>` holds the MAC address); `arp-broken` makes the probe fail.
+    fn write_qnetwork_tool(&self) {
+        let dir = self.dir.join("qnet");
+        std::fs::create_dir_all(dir.join("arp")).unwrap();
+        let switches = json!({ "switches": [
+            { "name": "docker0", "display_name": "Container network", "subnet": "10.0.0.0/24", "ipv4": "10.0.0.1/24" },
+            { "name": "qvs0", "display_name": "Virtual Switch 1", "subnet": "192.168.1.0/24", "gateway": "192.168.1.1/24",
+              "ipv4": "192.168.1.20/24", "default_gateway": true, "ifaces": [{ "name": "bond0", "display_name": "Adapter 1+2" }] },
+        ] });
+        std::fs::write(dir.join("vswitch.json"), switches.to_string()).unwrap();
+        let d = dir.display();
+        let script = format!(
+            "#!/bin/sh\ncase \"$1\" in\n  vswitch) cat '{d}/vswitch.json' ;;\n  ethernet) echo '{{\"ifaces\":[]}}' ;;\n  arp)\n    [ -f '{d}/arp-broken' ] && exit 1\n    if [ -f '{d}/arp/'\"$5\" ]; then printf '{{\"machines\":[{{\"ip\":\"%s\",\"mac\":\"%s\"}}]}}' \"$5\" \"$(cat '{d}/arp/'\"$5\")\"; else printf '{{\"machines\":[]}}'; fi ;;\n  *) exit 2 ;;\nesac\n"
+        );
+        let tool = dir.join("qnetwork-tool");
+        std::fs::write(&tool, script).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// A device on the home network answers at `ip`.
+    pub fn lan_device(&self, ip: &str, mac: &str) {
+        std::fs::write(self.dir.join(format!("qnet/arp/{ip}")), mac).unwrap();
+    }
+
+    /// The NAS cannot ask the network (or can again).
+    pub fn arp_broken(&self, broken: bool) {
+        let f = self.dir.join("qnet/arp-broken");
+        if broken {
+            std::fs::write(f, "").unwrap();
+        } else {
+            let _ = std::fs::remove_file(f);
+        }
     }
 
     pub fn installer(&self, code: i32, say: &str, new_version: Option<&str>) {
@@ -943,10 +1110,19 @@ impl Env {
                 "data": "/share/Container/icloud-vault/data",
                 "cache": "/share/Container/icloud-vault/cache",
                 "photos": [{ "host": "/share/Photos/iCloud", "container": "/icloud" }],
+                "certificates": "",
+                "extra": [],
             },
-            "port": 8484,
+            "network": { "mode": "nas", "iface": "", "ip": "", "mac": "", "httpPort": 8484, "httpsPort": 8485, "nasHttpPort": 8484, "nasHttpsPort": 8485 },
             "user": { "name": "photos", "uid": 0, "gid": 0 },
         })
+    }
+
+    /// The default config with its own address on the stand-in's network: fixed `ip`, or DHCP with `""`.
+    pub fn own_config(&self, ip: &str) -> Value {
+        let mut c = self.config();
+        c["network"] = json!({ "mode": "own", "iface": "bond0", "ip": ip, "mac": "", "httpPort": 80, "httpsPort": 443, "nasHttpPort": null, "nasHttpsPort": null });
+        c
     }
 
     /// Where the data folder of the default config is, as this process reaches it.

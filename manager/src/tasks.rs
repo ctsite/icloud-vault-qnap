@@ -1,26 +1,39 @@
 //! What the background worker does for each kind of job (docs/api.md, "Job" and "Upgrades").
 //!
-//! The one primitive behind `apply` and `upgrade` is recreate with rollback: the old container is stopped, set to
-//! restart `no` (so it never starts at boot and fights for the port) and renamed `icloud-vault-previous`; the new one
-//! is created and started under the name and must pass its health check. When it does not, the new one is removed,
-//! the database copy is put back if the new version changed the database's structure, and the old container gets its
-//! name and restart policy back and is started again.
+//! The one primitive behind `apply`, `ports` and `upgrade` is recreate with rollback: the old container is stopped,
+//! set to restart `no` (so it never starts at boot and fights for the port or the address) and renamed
+//! `icloud-vault-previous`; the new one is created and started under the name and must pass its health check. When it
+//! does not, the new one is removed, the database copy is put back if the new version changed the database's
+//! structure, and the old container gets its name and restart policy back and is started again.
+//!
+//! A container with its own address joins a `qnet` network; with DHCP, Docker's start returns once the router has
+//! given it an address (about 40 seconds), which is a step of its own.
 
-use crate::config::{self, Config, Make, NAME, PREVIOUS_NAME, STOP_TIMEOUT};
+use crate::config::{self, Config, Make, NAME, Network, PREVIOUS_NAME, STOP_TIMEOUT};
 use crate::docker::{Docker, PullProgress};
-use crate::jobs::{self, Ctx, Failure, Step};
+use crate::jobs::{self, About, Ctx, Failure, Step};
 use crate::msg::Msg;
+use crate::net::{self, Probe};
 use crate::service::{self, managed};
 use crate::store::Store;
 use crate::{dbfile, folders, sys, util};
 use serde_json::{Value, json};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// How long a new container may take to pass its health check (page upgrades, installs, settings).
 const HEALTH_LIMIT: u64 = 120;
+/// How long the router may take to give an address.
+const ADDRESS_LIMIT: u64 = 90;
+/// How long a change of ports the website asked for waits for its `proceed`.
+const PROCEED_LIMIT: u64 = 60;
 
 fn health_limit() -> u64 {
     util::test_number("ICVQ_TEST_HEALTH_LIMIT", HEALTH_LIMIT)
+}
+
+fn address_limit() -> u64 {
+    util::test_number("ICVQ_TEST_ADDRESS_LIMIT", ADDRESS_LIMIT)
 }
 
 /// The pause between two looks at a container.
@@ -67,6 +80,7 @@ pub fn worker(id: &str) -> i32 {
     let fin = match kind.as_str() {
         "install" => install(&mut ctx, &d),
         "apply" => apply(&mut ctx, &d),
+        "ports" => ports(&mut ctx, &d),
         "upgrade" => upgrade(&mut ctx, &d),
         "package_upgrade" => crate::package::run(&mut ctx),
         "start" | "stop" | "restart" => simple(&mut ctx, &d, &kind),
@@ -231,21 +245,122 @@ fn token_of(old: Option<&Value>) -> Result<String, Failure> {
         .map_err(|e| Failure::new("unknown").with_detail(msg!("Something went wrong on the NAS: {error}", error = e.to_string())))
 }
 
-/// Creates and starts a container; `Err` with the failure (a port in use is told apart).
-fn create_and_start(d: &Docker, body: &Value) -> Result<String, Failure> {
-    let classify = |e: String| {
-        if e.contains("port is already allocated") || e.contains("address already in use") {
-            Failure::new("port_in_use").with_detail(msg!("Docker reported an error: {error}", error = &e))
-        } else {
-            docker_failure(&e)
-        }
-    };
-    let id = d.create(NAME, body).map_err(|e| classify(e.detail()))?;
-    if let Err(e) = d.start(&id) {
-        let _ = d.remove(&id);
-        return Err(classify(e.detail()));
+/// The `qnet` network a container with its own address joins: one that fits, or one made now. `None` for the NAS's
+/// address.
+fn ensure_network(ctx: &mut Ctx, d: &Docker, n: &Network) -> Result<Option<String>, Failure> {
+    if !n.own() {
+        return Ok(None);
     }
-    Ok(id)
+    let ifaces = net::interfaces();
+    let Some(on) = ifaces.iter().find(|i| i.iface == n.iface) else {
+        ctx.log(config::network_gone(&n.iface));
+        return Err(Failure::new("network_missing").about(About { network: Some(n.iface.clone()), ..About::default() }));
+    };
+    let networks = d.networks().map_err(|e| docker_failure(&e.detail()))?;
+    if let Some(name) = net::pick_network(&networks, n.dhcp(), &on.iface, on.subnet.as_deref()) {
+        ctx.log(msg!("Using the network {name} ({network})", name = &name, network = &on.name));
+        return Ok(Some(name));
+    }
+    let (name, body) = net::network_body(n.dhcp(), on);
+    d.create_network(&body).map_err(|e| docker_failure(&e.detail()))?;
+    ctx.log(msg!("Created the network {name} ({network})", name = &name, network = &on.name));
+    Ok(Some(name))
+}
+
+/// A fixed address that another container or a device on the network has now: the failure, logged.
+fn address_taken(ctx: &mut Ctx, d: &Docker, n: &Network) -> Option<Failure> {
+    if !n.own() || n.dhcp() {
+        return None;
+    }
+    let live = service::Live::new(d);
+    let taken = |mac: Option<String>| Failure::new("address_in_use").about(About { address: Some(n.ip.clone()), mac, ..About::default() });
+    if let Some(name) = net::address_user(&n.ip, &config::World::addresses(&live), &[]) {
+        ctx.log(msg!("The container {name} already uses {address}", name = name, address = &n.ip));
+        return Some(Failure { detail: Some(Box::new(net::used_by_container(name))), ..taken(None) });
+    }
+    let on = net::interfaces().into_iter().find(|i| i.iface == n.iface)?;
+    match net::probe(&on, &n.ip) {
+        Probe::Answered(mac) if !service::own_macs(ctx.store, d).contains(&mac) => {
+            ctx.log(msg!("A device answers at {address} (MAC address {mac})", address = &n.ip, mac = &mac));
+            Some(taken(Some(mac)))
+        }
+        Probe::Unknown => {
+            ctx.log(msg!("Could not ask whether a device uses {address}; going on", address = &n.ip));
+            None
+        }
+        _ => {
+            ctx.log(msg!("No device answers at {address}", address = &n.ip));
+            None
+        }
+    }
+}
+
+/// Why Docker did not create or start a container: a port or an address in use is told apart.
+fn start_failure(n: &Network, e: String) -> Failure {
+    let lower = e.to_ascii_lowercase();
+    if n.own() {
+        if lower.contains("address already in use") || lower.contains("address is already") || lower.contains("in use") {
+            return Failure::new("address_in_use")
+                .about(About { address: Some(n.ip.clone()).filter(|a| !a.is_empty()), ..About::default() })
+                .with_detail(msg!("Docker reported an error: {error}", error = &e));
+        }
+        if n.dhcp() && (lower.contains("dhcp") || lower.contains("lease") || lower.contains("timeout") || lower.contains("timed out")) {
+            return Failure::new("address_timeout").with_detail(msg!("Docker reported an error: {error}", error = &e));
+        }
+    } else if lower.contains("port is already allocated") || lower.contains("address already in use") {
+        let port =
+            [n.public_ports().0, n.public_ports().1].into_iter().find(|p| e.contains(&format!(":{p} ")) || e.contains(&format!(":{p}:")));
+        return Failure::new("port_in_use")
+            .about(About { port, ..About::default() })
+            .with_detail(msg!("Docker reported an error: {error}", error = &e));
+    }
+    docker_failure(&e)
+}
+
+/// Starts container `id`. With DHCP (`address`), the start waits for the router, shown on step `address`; after
+/// `address_limit()` seconds without an answer the start fails.
+fn start(ctx: &mut Ctx, d: &Docker, id: &str, n: &Network, address: bool) -> Result<(), Failure> {
+    if !address {
+        return d.start(id).map_err(|e| start_failure(n, e.detail()));
+    }
+    ctx.step("address", "running");
+    ctx.log(msg!("Started the container; waiting for the router to give an address"));
+    let (tx, rx) = mpsc::channel();
+    let (docker, key) = (d.clone(), id.to_string());
+    std::thread::spawn(move || {
+        let _ = tx.send(docker.start(&key));
+    });
+    let began = Instant::now();
+    let limit = address_limit();
+    loop {
+        match rx.recv_timeout(tick()) {
+            Ok(Ok(())) => break,
+            Ok(Err(e)) => {
+                ctx.step("address", "failed");
+                return Err(start_failure(n, e.detail()));
+            }
+            Err(_) => {}
+        }
+        let secs = began.elapsed().as_secs();
+        if secs >= limit {
+            ctx.log(msg!("The router gave no address within {seconds} seconds", seconds = limit));
+            ctx.detail("address", Some(msg!("The router gave no address within {seconds} seconds", seconds = limit)));
+            ctx.step("address", "failed");
+            return Err(Failure { seconds: Some(limit), ..Failure::new("address_timeout") });
+        }
+        let pct = ((secs * 100) / 40).min(95) as u8;
+        ctx.progress("address", Some(pct), Some(msg!("Usually about 40 seconds; waited {seconds} so far", seconds = secs)), false);
+    }
+    let got = d.inspect(id).ok().flatten().and_then(|i| service::own_address(&i)).unwrap_or_default();
+    ctx.log(msg!("The router gave {address}", address = &got));
+    ctx.detail("address", Some(msg!("The router gave {address}", address = &got)));
+    ctx.step("address", "done");
+    Ok(())
+}
+
+/// Whether the job has a step `key`.
+fn has_step(ctx: &Ctx, key: &str) -> bool {
+    ctx.file.job.steps.iter().any(|s| s.key == key)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -288,16 +403,36 @@ fn install(ctx: &mut Ctx, d: &Docker) -> Fin {
     }
 
     ctx.step("create", "running");
+    let n = config.network.clone();
+    let network = match ensure_network(ctx, d, &n) {
+        Ok(v) => v,
+        Err(f) => {
+            ctx.step("create", "failed");
+            return fail(ctx, f);
+        }
+    };
+    if let Some(f) = address_taken(ctx, d, &n) {
+        ctx.step("create", "failed");
+        return fail(ctx, f);
+    }
     let token = match token_of(None) {
         Ok(t) => t,
         Err(f) => return fail(ctx, f),
     };
-    let url = config::manager_url(ctx.store, d);
+    let url = service::manager_url(ctx.store, d, &n);
     let image = service::reference_string(&repo, &reference);
-    let body = config::create_body(&Make { config: &config, image: &image, token: &token, manager_url: &url, limits: None });
-    let id = match create_and_start(d, &body) {
+    let body = config::create_body(&Make {
+        config: &config,
+        image: &image,
+        token: &token,
+        manager_url: &url,
+        network: network.as_deref(),
+        limits: None,
+    });
+    let id = match d.create(NAME, &body) {
         Ok(id) => id,
-        Err(f) => {
+        Err(e) => {
+            let f = start_failure(&n, e.detail());
             if let Some(m) = &f.detail {
                 ctx.log((**m).clone());
             }
@@ -306,17 +441,40 @@ fn install(ctx: &mut Ctx, d: &Docker) -> Fin {
         }
     };
     ctx.log(msg!("Created the container {name}", name = NAME));
-    ctx.step("create", "done");
+    if n.own() && !n.mac.is_empty() {
+        ctx.detail("create", Some(msg!("On {network}, MAC address {mac}", network = network_name(&n), mac = &n.mac)));
+    }
+    let address = has_step(ctx, "address") && n.dhcp();
+    if !address {
+        if let Err(f) = start(ctx, d, &id, &n, false) {
+            if let Some(m) = &f.detail {
+                ctx.log((**m).clone());
+            }
+            ctx.step("create", "failed");
+            let _ = d.remove(&id);
+            return fail(ctx, f);
+        }
+        ctx.step("create", "done");
+    } else {
+        ctx.step("create", "done");
+        if let Err(f) = start(ctx, d, &id, &n, true) {
+            removed_unstarted(ctx, d, &id);
+            return fail(ctx, f);
+        }
+    }
 
     ctx.step("verify", "running");
-    ctx.log(msg!("Started the container; waiting for its health check"));
+    if !address {
+        ctx.log(msg!("Started the container; waiting for its health check"));
+    }
     match wait_healthy(ctx, d, &id, health_limit(), "verify") {
         Health::Passed(s) => {
             ctx.log(msg!("Passed the health check"));
             ctx.detail("verify", Some(msg!("Passed the health check in {seconds} seconds", seconds = s)));
             ctx.step("verify", "done");
             ctx.log(msg!("Done"));
-            store_clean_previous(ctx.store);
+            ctx.store.remove("previous");
+            service::forget_address(ctx.store);
             ok(json!({ "version": version }))
         }
         h => {
@@ -330,18 +488,43 @@ fn install(ctx: &mut Ctx, d: &Docker) -> Fin {
             }
             ctx.step("verify", "failed");
             // A failed install removes the container it made; the image and the folders stay.
-            let _ = d.remove(&id);
+            removed_unstarted(ctx, d, &id);
             fail(ctx, f)
         }
     }
 }
 
-fn store_clean_previous(store: &Store) {
-    store.remove("previous");
+/// The name of an own address's network as people know it.
+fn network_name(n: &Network) -> String {
+    net::interfaces().into_iter().find(|i| i.iface == n.iface).map(|i| i.name).unwrap_or_else(|| n.iface.clone())
+}
+
+/// A failed install removes the container it made, as a step of its own.
+fn removed_unstarted(ctx: &mut Ctx, d: &Docker, id: &str) {
+    let _ = d.remove(id);
+    ctx.log(msg!("Removed the container that did not start"));
+    let mut step = Step {
+        key: "remove".into(),
+        label: msg!("Remove the container that did not start"),
+        status: "done".into(),
+        detail: None,
+        progress: None,
+    };
+    step.detail = Some(msg!("The folders and the downloaded Vault for iCloud stay"));
+    match ctx.file.job.steps.iter().position(|s| s.status == "pending") {
+        Some(i) => {
+            let key = ctx.file.job.steps[i].key.clone();
+            ctx.replace_rest(&key, step);
+        }
+        None => {
+            ctx.file.job.steps.push(step);
+            ctx.save();
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Recreate with rollback (apply, upgrade)
+// Recreate with rollback (apply, ports, upgrade)
 
 /// The container being replaced, as it was.
 struct Saved {
@@ -349,6 +532,8 @@ struct Saved {
     restart: String,
     running: bool,
     renamed: bool,
+    /// Its network, for the start after a rollback (DHCP waits for the router).
+    network: Network,
 }
 
 /// The old container as it was, to put it back.
@@ -358,6 +543,7 @@ fn saved_of(old: &Value) -> Saved {
         restart: old["HostConfig"]["RestartPolicy"]["Name"].as_str().filter(|s| !s.is_empty()).unwrap_or("unless-stopped").to_string(),
         running: old["State"]["Running"].as_bool() == Some(true),
         renamed: false,
+        network: config::config_of(old).map(|c| c.network).unwrap_or_else(|| Network::shared(8484, 8485)),
     }
 }
 
@@ -374,6 +560,7 @@ fn set_aside(ctx: &mut Ctx, d: &Docker, saved: &mut Saved) -> Result<(), Failure
     {
         let _ = d.remove(&stale.id);
     }
+    ctx.file.protocol.stopped_at = Some(util::now_rfc3339());
     d.rename(&saved.id, PREVIOUS_NAME).map_err(|e| docker_failure(&e.detail()))?;
     saved.renamed = true;
     ctx.log(msg!("Stopped the old container and kept it as {name}", name = PREVIOUS_NAME));
@@ -394,7 +581,7 @@ fn put_back(ctx: &mut Ctx, d: &Docker, saved: &Saved, step: &str) -> Result<u64,
     }
     if let Err(e) = d.start(&saved.id) {
         ctx.raw(&e.detail());
-        return Err(docker_failure(&e.detail()));
+        return Err(start_failure(&saved.network, e.detail()));
     }
     ctx.file.protocol.step = Some("rollback".into());
     match wait_healthy(ctx, d, &saved.id, health_limit(), step) {
@@ -408,7 +595,7 @@ fn put_back(ctx: &mut Ctx, d: &Docker, saved: &Saved, step: &str) -> Result<u64,
 
 /// What kind of replace this is.
 struct Replace<'a> {
-    /// `apply` or `upgrade`.
+    /// `apply`, `ports` or `upgrade`.
     kind: &'a str,
     config: Config,
     image: String,
@@ -428,24 +615,44 @@ fn rollback_step(r: &Replace) -> Step {
     Step { key: "rollback".into(), label, status: "running".into(), detail: None, progress: None }
 }
 
-/// Recreates the container from `r`; the steps are `create`, `verify`, `cleanup` (and `stop` for apply).
+/// Recreates the container from `r`; the steps are `stop` (apply, ports), `create`, `address` (DHCP), `verify`,
+/// `cleanup`.
 fn replace(ctx: &mut Ctx, d: &Docker, old: Value, r: Replace) -> Fin {
     let create_step = "create";
-    let stopped_at = Instant::now();
-    // Stop and set aside.
-    let first = if r.kind == "apply" { "stop" } else { "create" };
+    let n = r.config.network.clone();
+    let separate_stop = r.kind != "upgrade";
+    let first = if separate_stop { "stop" } else { "create" };
     ctx.step(first, "running");
+
+    // Before anything changes: the network an own address joins, and a new fixed address nobody has.
+    let before = config::config_of(&old);
+    let network = match ensure_network(ctx, d, &n) {
+        Ok(v) => v,
+        Err(f) => {
+            ctx.step(first, "failed");
+            return failed(f);
+        }
+    };
+    let new_address = before.as_ref().is_none_or(|b| !(b.network.own() && b.network.iface == n.iface && b.network.ip == n.ip));
+    if new_address && let Some(f) = address_taken(ctx, d, &n) {
+        ctx.step(first, "failed");
+        return failed(f);
+    }
+
+    // Stop and set aside.
+    let stopped_at = Instant::now();
     let mut saved = saved_of(&old);
     if let Err(f) = set_aside(ctx, d, &mut saved) {
         ctx.step(first, "failed");
         let _ = put_back(ctx, d, &saved, first);
         return failed(f);
     }
-    if r.kind == "apply" {
+    if separate_stop {
+        ctx.detail("stop", Some(msg!("Kept as {name}", name = PREVIOUS_NAME)));
         ctx.step("stop", "done");
         ctx.step("create", "running");
     } else {
-        ctx.detail("create", Some(msg!("Keeps the folders, port and run-as user")));
+        ctx.detail("create", Some(msg!("Keeps the folders, network and run-as user")));
     }
 
     // The database copy.
@@ -482,17 +689,20 @@ fn replace(ctx: &mut Ctx, d: &Docker, old: Value, r: Replace) -> Fin {
         Ok(t) => t,
         Err(f) => return roll_back(ctx, d, &r, &saved, None, backup, f),
     };
-    let url = config::manager_url(ctx.store, d);
+    let url = service::manager_url(ctx.store, d, &n);
     let body = config::create_body(&Make {
         config: &r.config,
         image: &r.image,
         token: &token,
         manager_url: &url,
+        network: network.as_deref(),
         limits: Some(&old["HostConfig"]),
     });
-    let id = match create_and_start(d, &body) {
+    let address = has_step(ctx, "address") && n.dhcp();
+    let id = match d.create(NAME, &body) {
         Ok(id) => id,
-        Err(f) => {
+        Err(e) => {
+            let f = start_failure(&n, e.detail());
             if let Some(m) = &f.detail {
                 ctx.log((**m).clone());
             }
@@ -505,12 +715,27 @@ fn replace(ctx: &mut Ctx, d: &Docker, old: Value, r: Replace) -> Fin {
     } else {
         ctx.log(msg!("Created the container {name}", name = NAME));
     }
+    if r.kind == "ports" {
+        ctx.detail("create", Some(msg!("Website {http}, HTTPS {https}", http = n.http_port, https = n.https_port)));
+    }
+    if !address && let Err(f) = start(ctx, d, &id, &n, false) {
+        if let Some(m) = &f.detail {
+            ctx.log((**m).clone());
+        }
+        ctx.step(create_step, "failed");
+        return roll_back(ctx, d, &r, &saved, Some(&id), backup, f);
+    }
     ctx.step(create_step, "done");
+    if address && let Err(f) = start(ctx, d, &id, &n, true) {
+        return roll_back(ctx, d, &r, &saved, Some(&id), backup, f);
+    }
 
     // Make sure it works.
     ctx.step("verify", "running");
     ctx.protocol_step("verify");
-    ctx.log(msg!("Started the new container; waiting for its health check"));
+    if !address {
+        ctx.log(msg!("Started the new container; waiting for its health check"));
+    }
     // The service's own limit for an upgrade it asked for (the tests' switch overrides both).
     let limit = util::test_env("ICVQ_TEST_HEALTH_LIMIT")
         .and_then(|v| v.parse().ok())
@@ -545,12 +770,15 @@ fn replace(ctx: &mut Ctx, d: &Docker, old: Value, r: Replace) -> Fin {
     ctx.log(msg!("Removed the old container {name}", name = PREVIOUS_NAME));
     ctx.step("cleanup", "done");
     ctx.log(msg!("Done"));
-    if r.kind == "upgrade" {
-        ok(json!({ "version": r.to, "restartedAt": restarted, "downtimeSeconds": downtime }))
-    } else {
-        let before = config::config_of(&old);
-        let changed = before.map(|b| b.changes(&r.config)).unwrap_or_else(|| vec!["folders", "port", "user"]);
-        ok(json!({ "changed": changed }))
+    match r.kind {
+        "upgrade" => ok(json!({ "version": r.to, "restartedAt": restarted, "downtimeSeconds": downtime })),
+        _ => {
+            let changed = before.map(|b| b.changes(&r.config)).unwrap_or_else(|| vec!["network", "ports", "folders", "user"]);
+            if changed.contains(&"network") {
+                service::forget_address(ctx.store);
+            }
+            ok(json!({ "changed": changed, "restartedAt": restarted, "downtimeSeconds": downtime }))
+        }
     }
 }
 
@@ -636,6 +864,83 @@ fn apply(ctx: &mut Ctx, d: &Docker) -> Fin {
     let version = service::version_of(&old);
     let r = Replace { kind: "apply", config, image, to: version.clone(), from: version, copy_db: false };
     replace(ctx, d, old, r)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// ports (asked for by the website)
+
+/// A change of ports the website asked for: waits for its `proceed` (60 seconds at most), checks the ports again
+/// (step `check`) and recreates the container with them.
+fn ports(ctx: &mut Ctx, d: &Docker) -> Fin {
+    let (http, https) = (ctx.file.params["httpPort"].as_i64().unwrap_or(0), ctx.file.params["httpsPort"].as_i64().unwrap_or(0));
+    ctx.log(msg!("Vault for iCloud asked for new ports: website {http}, HTTPS {https}", http = http, https = https));
+    ctx.set_status("waiting");
+    let limit = Duration::from_secs(util::test_number("ICVQ_TEST_PROCEED_LIMIT", PROCEED_LIMIT));
+    let began = Instant::now();
+    loop {
+        if ctx.marked("proceed") {
+            break;
+        }
+        if ctx.marked("cancel") || began.elapsed() >= limit {
+            ctx.log(msg!("Vault for iCloud did not go on; nothing changed"));
+            return Fin { status: "cancelled", result: None, failure: None };
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    ctx.set_status("running");
+    ctx.log(msg!("Vault for iCloud paused its syncs; changing the ports"));
+
+    ctx.step("check", "running");
+    ctx.protocol_step("check");
+    let old = match managed(d, NAME) {
+        Ok(Some(i)) => i,
+        Ok(None) => return failed(Failure::new("unknown")),
+        Err(e) => return failed(docker_failure(&e.detail())),
+    };
+    let Some(current) = config::config_of(&old) else { return failed(Failure::new("unknown")) };
+    let checked = crate::protocol::check_ports(&service::Live::new(d), &current.network, http, https);
+    if let Some((field, problem)) = checked.problems.iter().next() {
+        let port = if field == "httpPort" { http } else { https };
+        ctx.log(msg!("Checked {port}: it is in use", port = port));
+        let f = Failure::new("port_in_use").about(About {
+            port: u16::try_from(port).ok(),
+            field: Some(field.clone()),
+            by: problem["by"].as_str().map(str::to_string),
+            name: problem["name"].as_str().map(str::to_string),
+            ..About::default()
+        });
+        ctx.step("check", "failed");
+        return failed(f);
+    }
+    let to = checked.network;
+    let (was_http, was_https) = current.network.public_ports();
+    let (now_http, now_https) = to.public_ports();
+    let fresh: Vec<u16> = [(now_http, was_http), (now_https, was_https)].into_iter().filter(|(n, w)| n != w).map(|(n, _)| n).collect();
+    for p in &fresh {
+        ctx.log(msg!("Checked {port}: free", port = *p));
+    }
+    let detail = match fresh.as_slice() {
+        [] => msg!("The ports on the NAS stay as they are"),
+        [p] => msg!("No program on the NAS uses {port}", port = *p),
+        _ => msg!("No program on the NAS uses {port} or {other}", port = fresh[0], other = fresh[1]),
+    };
+    ctx.detail("check", Some(detail));
+    ctx.step("check", "done");
+
+    let mut config = current;
+    config.network = to;
+    let image = old["Config"]["Image"].as_str().unwrap_or("").to_string();
+    let version = service::version_of(&old);
+    let r = Replace { kind: "ports", config, image, to: version.clone(), from: version, copy_db: false };
+    let fin = replace(ctx, d, old, r);
+    // A port taken in the meantime, by the field it belongs to.
+    match fin.failure {
+        Some(mut f) if f.reason == "port_in_use" && f.about.field.is_none() => {
+            f.about.field = f.about.port.map(|p| if p == now_http { "httpPort".to_string() } else { "httpsPort".to_string() });
+            Fin { failure: Some(f), ..fin }
+        }
+        _ => fin,
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -780,6 +1085,7 @@ fn remove(ctx: &mut Ctx, d: &Docker) -> Fin {
     if let Some(c) = config::config_of(&i) {
         service::set_previous(ctx.store, &c, "removed");
     }
+    service::forget_address(ctx.store);
     ctx.log(msg!("Removed the container {name}; the folders were kept", name = NAME));
     ctx.step("remove", "done");
     ok(json!({ "keptFolders": true }))

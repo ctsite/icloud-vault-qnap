@@ -23,7 +23,7 @@ fn only_qts_administrators_get_in() {
     let d = &v["data"];
     assert_eq!(d["user"], "admin");
     assert_eq!(d["manager"]["protocol"], 1);
-    assert_eq!(d["manager"]["defaultImage"], "0.1.0");
+    assert_eq!(d["manager"]["defaultImage"], "0.1.1");
     assert_eq!(d["nas"]["timezone"], "Asia/Taipei");
     assert_eq!(d["docker"]["ok"], true);
     // QTS does not answer.
@@ -158,8 +158,19 @@ fn installs_the_container() {
     assert_eq!(d["defaults"]["folders"]["data"], "/share/Container/icloud-vault/data");
     assert_eq!(d["defaults"]["folders"]["photos"], json!([{ "host": "/share/Container/icloud-vault/icloud", "container": "/icloud" }]));
     assert_eq!(d["defaults"]["user"]["name"], "photos");
-    assert_eq!(d["defaults"]["port"], 8484);
-    assert_eq!(d["image"]["reference"], "ghcr.io/ctsite/icloud-vault:0.1.0");
+    assert_eq!(
+        (
+            d["defaults"]["network"]["mode"].as_str(),
+            d["defaults"]["network"]["httpPort"].as_u64(),
+            d["defaults"]["network"]["nasHttpsPort"].as_u64()
+        ),
+        (Some("nas"), Some(8484), Some(8485))
+    );
+    assert_eq!(d["defaults"]["network"]["iface"], "bond0", "the default network, for an own address");
+    let mac = d["defaults"]["network"]["mac"].as_str().unwrap().to_string();
+    assert!(mac.starts_with("02:42:"), "{mac}");
+    assert_eq!(env.page("GET", "/service", None).1["data"]["defaults"]["network"]["mac"], mac.as_str(), "made once and kept");
+    assert_eq!(d["image"]["reference"], "ghcr.io/ctsite/icloud-vault:0.1.1");
 
     let job = env.install();
     assert_eq!(job["kind"], "install");
@@ -174,20 +185,22 @@ fn installs_the_container() {
     );
     assert_eq!(job["steps"][0]["detail"]["key"], "Created {count} folders");
     assert_eq!(job["steps"][3]["detail"]["key"], "Passed the health check in {seconds} seconds");
-    assert_eq!(job["result"], json!({ "version": "0.1.0" }));
+    assert_eq!(job["result"], json!({ "version": "0.1.1" }));
     let keys = log_keys(&job);
     assert_eq!(keys.first().map(String::as_str), Some("Installing Vault for iCloud {version}"));
     assert_eq!(keys.last().map(String::as_str), Some("Done"));
 
     let body = &env.docker.creates()[0];
     let env_list: Vec<&str> = body["Env"].as_array().unwrap().iter().map(|e| e.as_str().unwrap()).collect();
-    for e in ["PUID=1001", "PGID=100", "TZ=Asia/Taipei", "ICV_BACKUP_ROOTS=/icloud", "ICV_HTTP_PORT=8484"] {
+    for e in ["PUID=1001", "PGID=100", "TZ=Asia/Taipei", "ICV_BACKUP_ROOTS=/icloud", "ICV_HTTP_PORT=8484", "ICV_HTTPS_PORT=8485"] {
         assert!(env_list.contains(&e), "{e} in {env_list:?}");
     }
+    assert!(!env_list.iter().any(|e| e.starts_with("ICV_PUBLIC_") || e.starts_with("ICV_CERT_DIRS=")), "{env_list:?}");
     assert!(env_list.contains(&"ICV_QPKG_MANAGER_URL=http://172.29.0.1:8080/IcloudVault/api/service/v1"), "{env_list:?}");
     let token = env.token();
     assert!(token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()));
     assert_eq!(body["HostConfig"]["PortBindings"]["8484/tcp"], json!([{ "HostPort": "8484" }]));
+    assert_eq!(body["HostConfig"]["PortBindings"]["8485/tcp"], json!([{ "HostPort": "8485" }]), "HTTPS too, before it is on");
     assert_eq!(body["HostConfig"]["RestartPolicy"]["Name"], "unless-stopped");
     assert_eq!(
         body["HostConfig"]["Mounts"][0],
@@ -199,11 +212,13 @@ fn installs_the_container() {
     let d = &v["data"];
     assert_eq!(d["installed"], true);
     assert_eq!(d["container"]["status"], "running");
-    assert_eq!(d["container"]["version"], "0.1.0");
+    assert_eq!(d["container"]["version"], "0.1.1");
     assert_eq!(d["container"]["daemon"], "system-docker");
     assert_eq!(d["config"]["user"], json!({ "name": "photos", "uid": 1001, "gid": 100 }));
     assert_eq!(d["setupCode"], "7KQ2-RM9X-HN3S");
     assert_eq!(d["job"], Value::Null);
+    assert_eq!(d["address"], json!({ "ip": null, "since": null, "moved": null, "network": null }), "the page's own host");
+    assert_eq!(d["https"], Value::Null);
 
     // Once more: the container is there.
     let (status, v) = env.page("POST", "/service", Some(json!({ "config": env.config() })));
@@ -228,13 +243,15 @@ fn a_config_that_breaks_the_rules_is_refused() {
     let env = Env::new();
     let mut cfg = env.config();
     cfg["folders"]["cache"] = cfg["folders"]["data"].clone();
-    cfg["port"] = json!(8080);
+    cfg["network"]["nasHttpPort"] = json!(8080);
+    cfg["network"]["nasHttpsPort"] = json!(443);
     cfg["user"]["name"] = json!("ghost");
     let (status, v) = env.page("POST", "/service", Some(json!({ "config": cfg })));
     assert_eq!(status, 422);
     let f = &v["error"]["fields"];
     assert_eq!(f["folders.cache"]["key"], "The same folder is chosen twice");
-    assert_eq!(f["port"]["key"], "QTS uses this port");
+    assert_eq!(f["network.nasHttpPort"]["key"], "QTS's own pages use this port. Choose another one.");
+    assert_eq!(f["network.nasHttpsPort"]["key"], "The NAS keeps the ports below 1024 for itself. Enter one from 1024 to 65535.");
     assert_eq!(f["user"]["key"], "This NAS user no longer exists");
     assert!(env.docker.creates().is_empty());
 }
@@ -242,7 +259,7 @@ fn a_config_that_breaks_the_rules_is_refused() {
 #[test]
 fn a_failed_install_removes_its_container_and_keeps_the_settings() {
     let env = Env::new();
-    env.docker.offer(&format!("{REPO}:0.1.0"), Image::good("0.1.0").health(Health::Never));
+    env.docker.offer(&format!("{REPO}:0.1.1"), Image::good("0.1.1").health(Health::Never));
     let (_, v) = env.page("POST", "/service", Some(json!({ "config": env.config() })));
     let job = env.wait_job(v["data"]["jobId"].as_str().unwrap());
     assert_eq!(job["status"], "failed");
@@ -289,21 +306,26 @@ fn settings_are_applied_by_a_new_container_and_put_back_when_it_fails() {
     let token = env.token();
     let mut cfg = env.config();
     assert_eq!(env.page("PUT", "/service/config", Some(json!({ "config": cfg }))).1["error"]["code"], "no_changes");
-    cfg["port"] = json!(8500);
+    cfg["network"]["nasHttpPort"] = json!(8500);
     let (status, v) = env.page("PUT", "/service/config", Some(json!({ "config": cfg })));
     assert_eq!(status, 202, "{v}");
     let job = env.wait_job(v["data"]["jobId"].as_str().unwrap());
     assert_eq!(job["status"], "succeeded", "{job}");
-    assert_eq!(job["result"], json!({ "changed": ["port"] }));
+    assert_eq!(job["result"]["changed"], json!(["ports"]));
+    assert!(job["result"]["restartedAt"].is_string() && job["result"]["downtimeSeconds"].is_u64());
     assert_eq!(step_statuses(&job).iter().map(|s| s.0.as_str()).collect::<Vec<_>>(), ["stop", "create", "verify", "cleanup"]);
+    assert_eq!(job["steps"][0]["label"]["key"], "Stop the current container and keep it aside");
     let (_, v) = env.page("GET", "/service", None);
-    assert_eq!(v["data"]["config"]["port"], 8500);
+    assert_eq!(v["data"]["config"]["network"]["nasHttpPort"], 8500);
+    let body = env.docker.creates().last().unwrap().clone();
+    assert_eq!(body["HostConfig"]["PortBindings"]["8484/tcp"], json!([{ "HostPort": "8500" }]), "NAS 8500 to its 8484");
+    assert!(env.docker.env_of("icloud-vault").contains(&"ICV_PUBLIC_HTTP_PORT=8500".to_string()));
     assert_eq!(env.token(), token, "the secret stays with the service");
     assert_eq!(env.docker.containers().len(), 1);
 
     // A setting the new container cannot run with: the previous settings come back.
-    env.docker.behave(&format!("{REPO}:0.1.0"), Image { fails_on_port: Some(8600), ..Image::good("0.1.0") });
-    cfg["port"] = json!(8600);
+    env.docker.behave(&format!("{REPO}:0.1.1"), Image { fails_on_port: Some(8600), ..Image::good("0.1.1") });
+    cfg["network"]["nasHttpPort"] = json!(8600);
     let (status, v) = env.page("PUT", "/service/config", Some(json!({ "config": cfg })));
     assert_eq!(status, 202, "{v}");
     let job = env.wait_job(v["data"]["jobId"].as_str().unwrap());
@@ -315,7 +337,7 @@ fn settings_are_applied_by_a_new_container_and_put_back_when_it_fails() {
     assert_eq!(last["detail"]["key"], "The previous settings are back");
     assert!(log_keys(&job).contains(&"The previous settings passed the health check; switched back".to_string()));
     let (_, v) = env.page("GET", "/service", None);
-    assert_eq!(v["data"]["config"]["port"], 8500);
+    assert_eq!(v["data"]["config"]["network"]["nasHttpPort"], 8500);
     assert_eq!(v["data"]["container"]["status"], "running");
     assert_eq!(env.docker.containers().len(), 1);
 }
@@ -345,7 +367,7 @@ fn start_stop_restart_and_remove() {
     assert!(env.data_folder().join("icloud-vault.db").exists(), "the folders stay");
     let (_, v) = env.page("GET", "/service", None);
     assert_eq!(v["data"]["previousKind"], "removed");
-    assert_eq!(v["data"]["previous"]["port"], 8484);
+    assert_eq!(v["data"]["previous"]["network"]["nasHttpPort"], 8484);
     // Installing again continues with the same folders.
     env.install();
 }
@@ -356,7 +378,7 @@ fn a_container_that_will_not_start_fails_the_start() {
     env.install();
     let (_, v) = env.page("POST", "/service/stop", None);
     env.wait_job(v["data"]["jobId"].as_str().unwrap());
-    env.docker.behave(&format!("{REPO}:0.1.0"), Image::good("0.1.0").health(Health::Exit(3, Duration::ZERO)));
+    env.docker.behave(&format!("{REPO}:0.1.1"), Image::good("0.1.1").health(Health::Exit(3, Duration::ZERO)));
     let (_, v) = env.page("POST", "/service/start", None);
     let job = env.wait_job(v["data"]["jobId"].as_str().unwrap());
     assert_eq!(job["status"], "failed");
@@ -388,7 +410,7 @@ fn an_upgrade_replaces_the_container() {
     let token = env.token();
     let job = upgrade_to(&env, "0.1.5", DIGEST_A, Image::good("0.1.5").schema(5));
     assert_eq!(job["status"], "succeeded", "{job}");
-    assert_eq!((job["from"].as_str(), job["to"].as_str()), (Some("0.1.0"), Some("0.1.5")));
+    assert_eq!((job["from"].as_str(), job["to"].as_str()), (Some("0.1.1"), Some("0.1.5")));
     assert_eq!(job["result"]["version"], "0.1.5");
     assert!(job["result"]["restartedAt"].is_string() && job["result"]["downtimeSeconds"].is_u64());
     assert_eq!(step_statuses(&job).iter().map(|s| s.1.as_str()).collect::<Vec<_>>(), ["done"; 4]);
@@ -409,7 +431,7 @@ fn an_upgrade_replaces_the_container() {
     assert_eq!(c.len(), 1, "the old container is gone");
     assert_eq!(c[0].1, format!("{REPO}@{DIGEST_A}"));
     assert_eq!(env.token(), token);
-    assert_eq!(schema_of(&env.data_folder().join("icloud-vault-0.1.0.db")), Some(4), "the copy made before");
+    assert_eq!(schema_of(&env.data_folder().join("icloud-vault-0.1.1.db")), Some(4), "the copy made before");
     assert!(env.docker.pulls().contains(&format!("{REPO}@{DIGEST_A}")));
     let (_, v) = env.page("GET", "/updates", None);
     assert_eq!(v["data"]["service"]["current"], "0.1.5");
@@ -424,10 +446,10 @@ fn a_failed_upgrade_switches_back_and_puts_the_database_back() {
     let job = upgrade_to(&env, "0.1.5", DIGEST_B, Image::good("0.1.5").schema(9).health(Health::Exit(1, Duration::from_millis(200))));
     assert_eq!(job["status"], "rolled_back", "{job}");
     let f = &job["failure"];
-    assert_eq!((f["reason"].as_str(), f["exitCode"].as_i64(), f["previous"].as_str()), (Some("exited"), Some(1), Some("0.1.0")));
+    assert_eq!((f["reason"].as_str(), f["exitCode"].as_i64(), f["previous"].as_str()), (Some("exited"), Some(1), Some("0.1.1")));
     let last = job["steps"].as_array().unwrap().last().unwrap().clone();
     assert_eq!((last["key"].as_str(), last["status"].as_str()), (Some("rollback"), Some("done")));
-    assert_eq!(last["label"], json!({ "key": "Switch back to {version}", "args": { "version": "0.1.0" } }));
+    assert_eq!(last["label"], json!({ "key": "Switch back to {version}", "args": { "version": "0.1.1" } }));
     assert_eq!(last["detail"]["key"], "The previous container is back and passed its health check");
     let keys = log_keys(&job);
     for k in [
@@ -445,7 +467,7 @@ fn a_failed_upgrade_switches_back_and_puts_the_database_back() {
     assert_eq!(c.len(), 1);
     assert_eq!(
         (c[0].0.as_str(), c[0].1.as_str(), c[0].2, c[0].3.as_str()),
-        ("icloud-vault", "ghcr.io/ctsite/icloud-vault:0.1.0", true, "unless-stopped")
+        ("icloud-vault", "ghcr.io/ctsite/icloud-vault:0.1.1", true, "unless-stopped")
     );
     // The old version wrote its own schema again when it started; the changed file was kept aside.
     assert_eq!(schema_of(&env.data_folder().join("icloud-vault.db.failed-0.1.5")), Some(9));
@@ -470,7 +492,7 @@ fn an_upgrade_that_never_gets_healthy_or_runs_out_of_memory_rolls_back() {
     assert_eq!(job["status"], "rolled_back");
     assert_eq!(job["failure"]["reason"], "out_of_memory");
     assert_eq!(job["failure"]["freeBytes"], 180_000 * 1024);
-    assert_eq!(env.docker.containers()[0].1, "ghcr.io/ctsite/icloud-vault:0.1.0");
+    assert_eq!(env.docker.containers()[0].1, "ghcr.io/ctsite/icloud-vault:0.1.1");
 }
 
 #[test]
@@ -484,7 +506,7 @@ fn an_image_the_registry_does_not_have_fails_the_download() {
     let job = env.wait_job(v["data"]["jobId"].as_str().unwrap());
     assert_eq!(job["status"], "failed");
     assert_eq!(job["failure"]["reason"], "download_failed");
-    assert_eq!(env.docker.containers()[0].1, "ghcr.io/ctsite/icloud-vault:0.1.0", "nothing changed");
+    assert_eq!(env.docker.containers()[0].1, "ghcr.io/ctsite/icloud-vault:0.1.1", "nothing changed");
 }
 
 #[test]
@@ -527,7 +549,7 @@ fn order(env: &Env, token: &str, id: &str, to: &str, digest: &str) -> (u16, Valu
         token,
         "POST",
         "/upgrades",
-        Some(json!({ "id": id, "from": "0.1.0", "to": to, "image": format!("{REPO}@{digest}"), "healthTimeoutSeconds": 120, "stopTimeoutSeconds": 90 })),
+        Some(json!({ "id": id, "from": "0.1.1", "to": to, "image": format!("{REPO}@{digest}"), "healthTimeoutSeconds": 120, "stopTimeoutSeconds": 90 })),
     )
 }
 
@@ -550,7 +572,7 @@ fn the_service_upgrades_through_the_protocol() {
     assert_eq!(env.service("0".repeat(64).as_str(), "GET", "/info", None).0, 401);
     let (status, v) = env.service(&token, "GET", "/info", None);
     assert_eq!(status, 200);
-    assert_eq!(v, json!({ "protocol": 1, "manager": "0.1.0", "supportedImages": ">=0.1.0, <0.2.0" }));
+    assert_eq!(v, json!({ "protocol": 1, "manager": "0.1.0", "supportedImages": ">=0.1.1, <0.2.0", "capabilities": ["ports"] }));
 
     assert_eq!(order(&env, &token, "u1", "0.1.5", DIGEST_A).0, 202);
     // Only the project's images, by digest.
@@ -558,14 +580,14 @@ fn the_service_upgrades_through_the_protocol() {
         &token,
         "POST",
         "/upgrades",
-        Some(json!({ "id": "u9", "from": "0.1.0", "to": "0.1.5", "image": format!("ghcr.io/evil/icloud-vault@{DIGEST_A}") })),
+        Some(json!({ "id": "u9", "from": "0.1.1", "to": "0.1.5", "image": format!("ghcr.io/evil/icloud-vault@{DIGEST_A}") })),
     );
     assert_eq!((status, v["code"].as_str()), (422, Some("image_not_allowed")));
     let (status, v) = env.service(
         &token,
         "POST",
         "/upgrades",
-        Some(json!({ "id": "u9", "from": "0.1.0", "to": "0.1.5", "image": format!("{REPO}:0.1.5") })),
+        Some(json!({ "id": "u9", "from": "0.1.1", "to": "0.1.5", "image": format!("{REPO}:0.1.5") })),
     );
     assert_eq!((status, v["code"].as_str()), (422, Some("image_not_allowed")));
     // A version this package cannot run.
@@ -595,7 +617,7 @@ fn a_protocol_upgrade_waits_for_proceed() {
     assert_eq!(job["steps"][1]["key"], "prepare");
     assert_eq!(job["steps"][1]["status"], "running");
     assert_eq!(env.page("POST", "/service/stop", None).1["error"]["code"], "busy");
-    assert_eq!(env.docker.containers()[0].1, "ghcr.io/ctsite/icloud-vault:0.1.0", "nothing changed before proceed");
+    assert_eq!(env.docker.containers()[0].1, "ghcr.io/ctsite/icloud-vault:0.1.1", "nothing changed before proceed");
 
     let (status, v) = env.service(&token, "POST", "/upgrades/u1764000000000/proceed", Some(json!({})));
     assert_eq!((status, v["state"].as_str()), (202, Some("running")));
@@ -628,7 +650,7 @@ fn the_service_may_cancel_before_proceed() {
     let job = env.wait_job("u5");
     assert_eq!(job["status"], "cancelled");
     assert!(log_keys(&job).contains(&"Vault for iCloud cancelled the upgrade".to_string()));
-    assert_eq!(env.docker.containers()[0].1, "ghcr.io/ctsite/icloud-vault:0.1.0");
+    assert_eq!(env.docker.containers()[0].1, "ghcr.io/ctsite/icloud-vault:0.1.1");
     // Over: proceeding is the wrong state now, cancelling again is fine.
     assert_eq!(env.service(&token, "POST", "/upgrades/u5/proceed", Some(json!({}))).1["code"], "wrong_state");
     assert_eq!(env.service(&token, "DELETE", "/upgrades/u5", None).0, 200);
@@ -641,11 +663,11 @@ fn a_protocol_rollback_puts_the_services_own_copy_back() {
     let token = env.token();
     // The service's copy (VACUUM INTO) and its record.
     let data = env.data_folder();
-    fake_db(&data.join("icloud-vault-0.1.0.db"), 4);
+    fake_db(&data.join("icloud-vault-0.1.1.db"), 4);
     std::fs::create_dir_all(data.join("upgrades/u7")).unwrap();
     std::fs::write(
         data.join("upgrades/u7/request.json"),
-        json!({ "id": "u7", "backup": { "fileName": "icloud-vault-0.1.0.db", "sizeBytes": 4096, "schemaVersion": 4 } }).to_string(),
+        json!({ "id": "u7", "backup": { "fileName": "icloud-vault-0.1.1.db", "sizeBytes": 4096, "schemaVersion": 4 } }).to_string(),
     )
     .unwrap();
     env.docker.offer(&format!("{REPO}@{DIGEST_B}"), Image::good("0.1.5").schema(9).health(Health::Never));
@@ -746,7 +768,7 @@ fn the_package_upgrades_itself() {
     let given = std::fs::read_to_string(&installed).unwrap();
     assert!(given.trim().ends_with("icloud-vault-qnap_9.9.9_x86_64.qpkg"), "{given}");
     assert_eq!(env.page("GET", "/session", None).1["data"]["manager"]["version"], "9.9.9");
-    assert_eq!(env.docker.containers()[0].1, "ghcr.io/ctsite/icloud-vault:0.1.0", "the container is never touched");
+    assert_eq!(env.docker.containers()[0].1, "ghcr.io/ctsite/icloud-vault:0.1.1", "the container is never touched");
 }
 
 #[test]
@@ -853,6 +875,6 @@ fn a_reinstalled_package_takes_the_container_over() {
     std::fs::remove_dir_all(&env.data).unwrap();
     let (_, v) = env.page("GET", "/service", None);
     assert_eq!(v["data"]["installed"], true);
-    assert_eq!(v["data"]["config"]["port"], 8484);
+    assert_eq!(v["data"]["config"]["network"]["httpPort"], 8484);
     assert_eq!(env.service(&token, "GET", "/info", None).0, 200, "the service's secret is read from its container");
 }

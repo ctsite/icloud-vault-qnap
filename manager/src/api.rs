@@ -4,10 +4,11 @@ use crate::config::{self, Config, NAME};
 use crate::docker::Docker;
 use crate::error::ApiError;
 use crate::jobs::{self, NewJob, PlanRef};
+use crate::net;
 use crate::package::{self, Plan, PlanTo};
 use crate::service::{self, managed};
 use crate::store::Store;
-use crate::{folders, sys, updates, util};
+use crate::{folders, rules, sys, updates, util};
 use serde_json::{Value, json};
 
 /// A request, after the CGI front has read it.
@@ -71,6 +72,8 @@ fn allowed(path: &str) -> Option<&'static [&'static str]> {
         | ["jobs"]
         | ["jobs", _]
         | ["fs"]
+        | ["networks"]
+        | ["network", "mapping"]
         | ["nas", "users"] => &["GET"],
         ["service"] => &["GET", "POST", "DELETE"],
         ["service", "config"] => &["PUT"],
@@ -80,8 +83,10 @@ fn allowed(path: &str) -> Option<&'static [&'static str]> {
         | ["updates", "check"]
         | ["upgrades"]
         | ["fs", "mkdir"]
+        | ["service", "address", "seen"]
         | ["check", "folders"]
-        | ["check", "port"] => &["POST"],
+        | ["check", "port"]
+        | ["check", "ip"] => &["POST"],
         _ => return None,
     })
 }
@@ -126,10 +131,21 @@ pub fn route(req: &Req, store: &Store, user: &str) -> Result<Reply, ApiError> {
         }
         ("GET", ["fs"]) => ok(folders::list(req.query("path").unwrap_or(""))?),
         ("POST", ["fs", "mkdir"]) => ok(folders::mkdir(req.json()?["path"].as_str().unwrap_or(""))?),
-        ("POST", ["check", "folders"]) => ok(config::folder_notes(req.config()?)),
+        ("POST", ["service", "address", "seen"]) => ok(service::address_seen(store)),
+        ("POST", ["check", "folders"]) => ok(rules::folder_notes(req.config()?)),
         ("POST", ["check", "port"]) => {
             let port = req.json()?["port"].as_i64().ok_or_else(ApiError::bad_request)?;
             ok(service::check_port(&d, port))
+        }
+        ("POST", ["check", "ip"]) => {
+            let b = req.json()?;
+            let (iface, ip) = (b["iface"].as_str().unwrap_or(""), b["ip"].as_str().unwrap_or(""));
+            ok(service::check_ip(store, &d, iface, ip))
+        }
+        ("GET", ["networks"]) => ok(json!({ "networks": net::interfaces() })),
+        ("GET", ["network", "mapping"]) => {
+            let port = |k: &str| req.query(k).and_then(|v| v.parse::<u16>().ok()).filter(|p| *p > 0).ok_or_else(ApiError::bad_request);
+            ok(service::mapping(&d, port("httpPort")?, port("httpsPort")?))
         }
         ("GET", ["nas", "users"]) => ok(json!({ "users": sys::users() })),
         _ => Err(ApiError::not_found()),
@@ -176,45 +192,29 @@ fn install(req: &Req, store: &Store, d: &Docker) -> Result<Reply, ApiError> {
         return Err(ApiError::new(409, "conflict", msg!("The container already exists")));
     }
     let lock = jobs::lock_or_busy(store)?;
-    let cfg = config::validate(cfg, |p| service::port_problem(d, p, None))?;
-    let jf = jobs::launch(
-        store,
-        lock,
-        NewJob {
-            id: jobs::new_id(store),
-            kind: "install".into(),
-            origin: "page".into(),
-            from: None,
-            to: None,
-            plan: None,
-            params: json!({ "config": cfg, "version": service::DEFAULT_IMAGE }),
-        },
-    )?;
+    let live = service::Live::new(d);
+    let mac = service::remembered_mac(store, &live);
+    let cfg = config::validate(cfg, &live, None, Some(mac))?;
+    let mut job = NewJob::page(store, "install", json!({ "config": cfg, "version": service::DEFAULT_IMAGE }));
+    job.address = cfg.network.dhcp();
+    let jf = jobs::launch(store, lock, job)?;
     accepted(json!({ "jobId": jf.job.id }))
 }
 
 fn apply(req: &Req, store: &Store, d: &Docker) -> Result<Reply, ApiError> {
     let cfg = req.config()?;
     let Some(i) = managed(d, NAME)? else { return Err(conflict_none()) };
-    let own = i["Id"].as_str().unwrap_or("").to_string();
     let lock = jobs::lock_or_busy(store)?;
-    let cfg = config::validate(cfg, |p| service::port_problem(d, p, Some(&own)))?;
-    if config::config_of(&i).as_ref() == Some(&cfg) {
+    let current = config::config_of(&i);
+    let live = service::Live::new(d);
+    let mac = service::remembered_mac(store, &live);
+    let cfg = config::validate(cfg, &live, current.as_ref(), Some(mac))?;
+    if current.as_ref().is_some_and(|c| c.changes(&cfg).is_empty()) {
         return Err(ApiError::new(409, "no_changes", msg!("Nothing has changed")));
     }
-    let jf = jobs::launch(
-        store,
-        lock,
-        NewJob {
-            id: jobs::new_id(store),
-            kind: "apply".into(),
-            origin: "page".into(),
-            from: None,
-            to: None,
-            plan: None,
-            params: json!({ "config": cfg }),
-        },
-    )?;
+    let mut job = NewJob::page(store, "apply", json!({ "config": cfg }));
+    job.address = cfg.network.dhcp();
+    let jf = jobs::launch(store, lock, job)?;
     accepted(json!({ "jobId": jf.job.id }))
 }
 
@@ -223,11 +223,7 @@ fn simple(store: &Store, d: &Docker, kind: &str) -> Result<Reply, ApiError> {
         return Err(conflict_none());
     }
     let lock = jobs::lock_or_busy(store)?;
-    let jf = jobs::launch(
-        store,
-        lock,
-        NewJob { id: jobs::new_id(store), kind: kind.into(), origin: "page".into(), from: None, to: None, plan: None, params: json!({}) },
-    )?;
+    let jf = jobs::launch(store, lock, NewJob::page(store, kind, json!({})))?;
     accepted(json!({ "jobId": jf.job.id }))
 }
 
@@ -240,6 +236,7 @@ fn upgrades(req: &Req, store: &Store, d: &Docker) -> Result<Reply, ApiError> {
     let pkg = updates::package_download(&cache);
     let installed = managed(d, NAME)?;
     let current = installed.as_ref().map(service::version_of);
+    let dhcp = installed.as_ref().and_then(config::config_of).is_some_and(|c| c.network.dhcp());
     let svc = current.as_ref().and_then(|c| updates::service_available(&cache, c));
     let no_update = || ApiError::new(409, "no_update", msg!("There is nothing to upgrade"));
     let lock = jobs::lock_or_busy(store)?;
@@ -257,6 +254,8 @@ fn upgrades(req: &Req, store: &Store, d: &Docker) -> Result<Reply, ApiError> {
                 to: Some(r.version.clone()),
                 plan,
                 params: json!({ "image": r.image }),
+                address: dhcp,
+                ports: None,
             },
         )?;
         Ok(jf.job.id)
@@ -274,6 +273,8 @@ fn upgrades(req: &Req, store: &Store, d: &Docker) -> Result<Reply, ApiError> {
                 to: Some(r.version.clone()),
                 plan,
                 params: package::value_of(&r),
+                address: false,
+                ports: None,
             },
         )?;
         Ok(jf.job.id)

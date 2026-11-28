@@ -2,7 +2,8 @@
 //!
 //! The service's container lives on Container Station's `system-docker` (`/var/run/system-docker.sock`), which
 //! Container Station's list does not show, so it cannot be removed there by mistake. Container Station's own daemon
-//! (`/var/run/docker.sock`) is only read, to see which ports its containers publish.
+//! (`/var/run/docker.sock`) is only read, to see which ports, addresses and MAC addresses its containers use: the two
+//! daemons do not share the address book of their `qnet` networks.
 
 use crate::http::{self, Body, Head};
 use crate::util::enc;
@@ -52,6 +53,7 @@ impl std::fmt::Display for DockerError {
 
 pub type Result<T> = std::result::Result<T, DockerError>;
 
+#[derive(Clone)]
 pub struct Docker {
     sock: PathBuf,
 }
@@ -65,6 +67,40 @@ pub struct Listed {
     pub labels: serde_json::Map<String, Value>,
     /// Host ports it publishes.
     pub ports: Vec<u16>,
+    /// The networks it is on.
+    pub endpoints: Vec<Endpoint>,
+}
+
+/// A container's place on one network.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Endpoint {
+    pub network: String,
+    /// The address it is set to have (a fixed address), or empty.
+    pub configured: String,
+    /// The address it has now, or empty.
+    pub address: String,
+    /// Its MAC address, in lower case, or empty.
+    pub mac: String,
+}
+
+/// The host ports of a `PortBindings` object (`{"8484/tcp": [{"HostPort": "8484"}]}`).
+pub fn bound_ports(bindings: &Value) -> Vec<u16> {
+    let Some(m) = bindings.as_object() else { return Vec::new() };
+    m.values().flat_map(|v| v.as_array().cloned().unwrap_or_default()).filter_map(|b| b["HostPort"].as_str()?.parse().ok()).collect()
+}
+
+/// The endpoints of a `Networks` object (of a list entry's or an inspection's `NetworkSettings`).
+pub fn endpoints(networks: &Value) -> Vec<Endpoint> {
+    let Some(m) = networks.as_object() else { return Vec::new() };
+    let s = |v: &Value| v.as_str().unwrap_or("").to_string();
+    m.iter()
+        .map(|(name, ep)| Endpoint {
+            network: name.clone(),
+            configured: s(&ep["IPAMConfig"]["IPv4Address"]),
+            address: s(&ep["IPAddress"]),
+            mac: s(&ep["MacAddress"]).to_ascii_lowercase(),
+        })
+        .collect()
 }
 
 impl Listed {
@@ -173,13 +209,23 @@ impl Docker {
         self.get_opt(&format!("/networks/{}", enc(name)))
     }
 
+    pub fn networks(&self) -> Result<Vec<Value>> {
+        Ok(self.get("/networks")?.as_array().cloned().unwrap_or_default())
+    }
+
+    pub fn create_network(&self, body: &Value) -> Result<String> {
+        let v = self.call("POST", "/networks/create", Some(body))?;
+        Ok(v["Id"].as_str().unwrap_or("").to_string())
+    }
+
     pub fn create(&self, name: &str, body: &Value) -> Result<String> {
         let v = self.call("POST", &format!("/containers/create?name={}", enc(name)), Some(body))?;
         v["Id"].as_str().map(str::to_string).ok_or_else(|| DockerError::Broken("no id in the answer".into()))
     }
 
+    /// Starts a container. On a `qnet` network with DHCP the answer comes once the router has given an address.
     pub fn start(&self, id: &str) -> Result<()> {
-        match self.call_with("POST", &format!("/containers/{}/start", enc(id)), None, Duration::from_secs(120)) {
+        match self.call_with("POST", &format!("/containers/{}/start", enc(id)), None, Duration::from_secs(180)) {
             Err(DockerError::Api { status: 304, .. }) => Ok(()),
             r => r.map(drop),
         }
@@ -272,6 +318,7 @@ fn listed(v: &Value) -> Option<Listed> {
         state: v["State"].as_str().unwrap_or("").to_string(),
         labels: v["Labels"].as_object().cloned().unwrap_or_default(),
         ports,
+        endpoints: endpoints(&v["NetworkSettings"]["Networks"]),
     })
 }
 
@@ -444,6 +491,11 @@ mod tests {
         assert_eq!(l.name, "icloud-vault");
         assert_eq!(l.ports, vec![8484]);
         assert_eq!(l.label("icloud-vault-qnap.managed"), Some("1"));
+        assert!(l.endpoints.is_empty());
+        let v = json!({ "Id": "def", "Names": ["/homebridge"], "NetworkSettings": { "Networks": { "qnet-static-bond0-a1b2c3": {
+            "IPAMConfig": { "IPv4Address": "192.168.1.30" }, "IPAddress": "", "MacAddress": "02:42:5E:7A:21:0C" } } } });
+        let e = &listed(&v).unwrap().endpoints[0];
+        assert_eq!((e.configured.as_str(), e.address.as_str(), e.mac.as_str()), ("192.168.1.30", "", "02:42:5e:7a:21:0c"));
     }
 
     #[test]

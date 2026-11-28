@@ -147,6 +147,14 @@ fn handle_page(path: &str) -> Result<Reply, ApiError> {
     api::route(&req, &store, &user.name)
 }
 
+/// A request body of the service as JSON (an empty one is `{}`).
+fn json_body(body: &[u8]) -> Result<Value, ProtoError> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(json!({}));
+    }
+    serde_json::from_slice(body).map_err(|_| ProtoError { status: 400, body: json!({ "code": "bad_request" }) })
+}
+
 fn handle_service(path: &str) -> Result<(u16, Value), ProtoError> {
     let bad = || ProtoError { status: 400, body: json!({ "code": "bad_request" }) };
     let method = env("REQUEST_METHOD").to_ascii_uppercase();
@@ -164,15 +172,24 @@ fn handle_service(path: &str) -> Result<(u16, Value), ProtoError> {
     let wrong_method = || ProtoError { status: 405, body: json!({ "code": "method_not_allowed" }) };
     match p.as_slice() {
         ["info"] if method == "GET" => Ok((200, protocol::info())),
-        ["upgrades"] if method == "POST" => {
-            let v: Value =
-                if body.iter().all(u8::is_ascii_whitespace) { json!({}) } else { serde_json::from_slice(&body).map_err(|_| bad())? };
-            protocol::order(&store, &d, &v)
-        }
+        ["upgrades"] if method == "POST" => protocol::order(&store, &d, &json_body(&body)?),
         ["upgrades", id] if method == "GET" => protocol::job(&store, id),
         ["upgrades", id] if method == "DELETE" => protocol::cancel(&store, id),
         ["upgrades", id, "proceed"] if method == "POST" => protocol::proceed(&store, id),
-        ["info"] | ["upgrades"] | ["upgrades", _] | ["upgrades", _, "proceed"] => Err(wrong_method()),
+        ["network"] if method == "GET" => protocol::network(&d),
+        ["network", "ports", "check"] if method == "POST" => protocol::ports_check(&d, &json_body(&body)?),
+        ["network", "ports"] if method == "POST" => protocol::ports_order(&store, &d, &json_body(&body)?),
+        ["network", "ports", id] if method == "GET" => protocol::ports_job(&store, id),
+        ["network", "ports", id] if method == "DELETE" => protocol::ports_cancel(&store, id),
+        ["network", "ports", id, "proceed"] if method == "POST" => protocol::ports_proceed(&store, id),
+        ["info"]
+        | ["upgrades"]
+        | ["upgrades", _]
+        | ["upgrades", _, "proceed"]
+        | ["network"]
+        | ["network", "ports"]
+        | ["network", "ports", _]
+        | ["network", "ports", _, "proceed"] => Err(wrong_method()),
         _ => Err(not_found()),
     }
 }
