@@ -11,7 +11,9 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { MsgText } from '@/components/ui/msg-text'
+import { productName } from '@/i18n'
 import { formatDay, formatWhen } from '@/lib/format'
+import { downtime } from '@/lib/network'
 import { planUpdates } from '@/lib/updates'
 import { cn } from '@/lib/utils'
 
@@ -25,7 +27,7 @@ const staleAfter = 6 * 3_600_000
  */
 export function UpdatesCard() {
   const { t } = useTranslation()
-  const { session, refresh } = usePage()
+  const { session, service, refresh } = usePage()
   const [updates, setUpdates] = useState<Updates | null>(null)
   const [checking, setChecking] = useState(false)
   const [starting, setStarting] = useState<UpgradeTarget | null>(null)
@@ -81,6 +83,7 @@ export function UpdatesCard() {
   }
 
   const plan = updates ? planUpdates(updates, session.manager.supportedImages) : null
+  const wait = downtime(t, service.config?.network ?? null, 'upgrade')
   const pending = starting !== null
 
   return (
@@ -130,7 +133,7 @@ export function UpdatesCard() {
           <UpdateRow
             order={plan.packageFirst ? 1 : null}
             title={t('Package')}
-            subtitle={t('This management page itself (QPKG)')}
+            subtitle={t('This page itself')}
             current={updates.package.current}
             next={plan.package?.version ?? null}
             publishedAt={plan.package?.publishedAt ?? null}
@@ -145,8 +148,8 @@ export function UpdatesCard() {
           />
           <UpdateRow
             order={plan.packageFirst ? 2 : null}
-            title={t('Service')}
-            subtitle={t('The Docker image of Vault for iCloud')}
+            title={productName}
+            subtitle={t('The photo website and its syncs')}
             current={updates.service.current}
             next={plan.service?.version ?? null}
             publishedAt={plan.service?.publishedAt ?? null}
@@ -185,23 +188,24 @@ export function UpdatesCard() {
           <p className="min-w-0 flex-[1_1_420px] text-sm">
             {plan.count === 2
               ? t(
-                  'Upgrade everything goes in order: first the package, and this page reloads itself while the service keeps running; then the service, which is unavailable for about a minute, and switches back to {version} by itself if the new version does not start properly.',
+                  'Upgrade everything goes in order: first the package, and this page reloads itself while the website keeps working; then Vault for iCloud, unavailable for about {duration}, which switches back to {version} by itself if the new version does not start properly. The address does not change.',
                   {
                     version: updates?.service.current ?? '',
+                    duration: wait,
                   },
                 )
               : plan.service
                 ? t(
-                    'The service is unavailable for about a minute while it upgrades. If the new version does not start properly, {version} comes back by itself.',
+                    'Vault for iCloud is unavailable for about {duration} while it upgrades. If the new version does not start properly, {version} comes back by itself. The address does not change.',
                     {
                       version: updates?.service.current ?? '',
+                      duration: wait,
                     },
                   )
                 : t('Upgrading the package reloads this page; Vault for iCloud keeps running.')}
           </p>
           <Button
-            variant="primary"
-            size="lg"
+            variant="secondary"
             disabled={pending}
             onClick={() =>
               void upgrade(plan.count === 2 ? 'all' : plan.service ? 'service' : 'package')

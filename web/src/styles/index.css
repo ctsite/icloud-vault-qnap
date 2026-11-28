@@ -220,6 +220,45 @@
   letter-spacing: 0;
 }
 
+/*
+ * The bottom bar's frosted glass (the regular material of v3): the page
+ * content scrolls under it. Solid when transparency is reduced, contrast
+ * raised, or the browser has no backdrop-filter.
+ */
+.glass-bar {
+  --glass-regular: rgba(247, 248, 248, 0.64);
+  --glass-regular-filter: blur(22px) saturate(1.8) contrast(0.55) brightness(1.4);
+  --glass-solid: #ffffff;
+  --glass-foreground: #161a1b;
+  --glass-muted-foreground: #3a4245;
+  --glass-stroke: rgba(22, 26, 27, 0.1);
+  border-top: 1px solid var(--glass-stroke);
+  background-color: var(--glass-regular);
+  -webkit-backdrop-filter: var(--glass-regular-filter);
+  backdrop-filter: var(--glass-regular-filter);
+  color: var(--glass-foreground);
+}
+.dark .glass-bar {
+  --glass-regular: rgba(19, 22, 23, 0.6);
+  --glass-regular-filter: blur(22px) saturate(1.8) contrast(0.55) brightness(0.72);
+  --glass-solid: #1f2425;
+  --glass-foreground: #e8eced;
+  --glass-muted-foreground: #bec6c9;
+  --glass-stroke: rgba(0, 0, 0, 0.55);
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .glass-bar {
+    background-color: var(--glass-solid);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .glass-bar {
+    background-color: var(--glass-solid);
+  }
+}
+
 @layer base {
   *,
   ::before,

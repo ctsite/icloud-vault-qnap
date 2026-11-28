@@ -14,13 +14,14 @@ import { Skeleton } from '@/components/ui/states'
 import { Toaster, toast } from '@/components/ui/toast'
 import { AccessState } from '@/features/access/access-state'
 import { JobPage } from '@/features/jobs/job-page'
+import { LogPage } from '@/features/log/log-page'
 import { SettingsPage } from '@/features/settings/settings-page'
 import { StatusPage } from '@/features/status/status-page'
 import { Wizard } from '@/features/wizard/wizard'
 import { useDocumentVisible } from '@/lib/hooks'
 
 /** Jobs whose progress gets the whole page. Start, stop and restart show where they were pressed. */
-const pageJobs = new Set(['install', 'apply', 'upgrade', 'package_upgrade'])
+const pageJobs = new Set(['install', 'apply', 'ports', 'upgrade', 'package_upgrade'])
 
 export function App() {
   const { t } = useTranslation()
@@ -119,9 +120,9 @@ export function App() {
     wasInstalled.current = service.installed
   }, [service, t])
 
-  // Without a container there are no settings: the wizard is at the start.
+  // Without a container there are no settings and no log: the wizard is at the start.
   useEffect(() => {
-    if (service && !service.installed && route.name === 'settings')
+    if (service && !service.installed && (route.name === 'settings' || route.name === 'log'))
       navigate({ name: 'status' }, { replace: true })
   }, [service, route.name])
 
@@ -171,14 +172,25 @@ export function App() {
     // Each job starts its page afresh (a retry, the next step of a plan).
     if (route.name === 'job') page = <JobPage key={route.id} id={route.id} />
     else if (!service.installed) page = <Wizard />
-    else if (route.name === 'settings') page = <SettingsPage />
+    else if (route.name === 'settings') page = <SettingsPage open={route.open} />
+    else if (route.name === 'log') page = <LogPage />
     else page = <StatusPage />
     content = <PageContext.Provider value={state}>{page}</PageContext.Provider>
   }
 
   return (
     <div className="flex min-h-dvh flex-col">
-      <Header version={session?.manager.version ?? null} user={session?.user ?? null} />
+      <Header
+        version={session?.manager.version ?? null}
+        user={session?.user ?? null}
+        place={
+          !fatal && service?.installed && route.name !== 'job'
+            ? route.name === 'settings' || route.name === 'log'
+              ? route.name
+              : 'status'
+            : null
+        }
+      />
       {content}
       <Toaster label={t('Notifications')} />
     </div>

@@ -10,10 +10,34 @@ import { copy, defaultConfig, iso, type MockDb } from './db'
 import { activeJob, addFolder, startJob, summary, tick, totalMs, viewJob, elapsed } from './sim'
 
 import { msg } from '@/api/messages'
-import type { Config, FolderNotes, Msg, PortCheck, Service, Session } from '@/api/types'
+import type {
+  Address,
+  Config,
+  FolderNotes,
+  IpCheck,
+  Msg,
+  Network,
+  PortCheck,
+  Service,
+  Session,
+} from '@/api/types'
 import { fillPlaceholders } from '@/i18n/spacing'
-import { configFolderProblems, folderProblem, isWithin, normalizeFolder } from '@/lib/folders'
-import { portProblem } from '@/lib/port'
+import {
+  chosenFolders,
+  configFolderProblems,
+  folderProblem,
+  isWithin,
+  normalizeFolder,
+} from '@/lib/folders'
+import {
+  addressFormProblem,
+  maxPort,
+  minNasPort,
+  nasPortProblem,
+  sameNasPorts,
+  sameServicePorts,
+  servicePortProblem,
+} from '@/lib/network'
 import { isNewer, satisfies } from '@/lib/version'
 
 export interface MockStore {
@@ -81,48 +105,180 @@ async function readJson<T>(request: Request): Promise<Partial<T> | null> {
   }
 }
 
-function validateConfig(
-  db: MockDb,
-  config: Partial<Config> | undefined,
-  own: number | null,
-): Record<string, Msg> {
+/** The ports the container publishes on the NAS now (free for itself). */
+function ownPorts(db: MockDb): number[] {
+  const n = db.installed ? db.config?.network : null
+  if (n?.mode !== 'nas') return []
+  return [n.nasHttpPort, n.nasHttpsPort].filter((p): p is number => p !== null)
+}
+
+function validateNetwork(db: MockDb, n: Network | undefined, fields: Record<string, Msg>) {
+  if (!n) {
+    fields.network = { key: msg('The request was not understood') }
+    return
+  }
+  const portOf = (value: number | null) => String(value ?? '')
+  for (const [field, value] of [
+    ['network.httpPort', n.httpPort],
+    ['network.httpsPort', n.httpsPort],
+  ] as const) {
+    const problem = servicePortProblem(portOf(value))
+    if (problem) fields[field] = problem
+  }
+  if (n.httpPort === n.httpsPort) fields['network.httpsPort'] ??= sameServicePorts
+  if (n.mode === 'nas') {
+    for (const [field, value] of [
+      ['network.nasHttpPort', n.nasHttpPort],
+      ['network.nasHttpsPort', n.nasHttpsPort],
+    ] as const) {
+      const check = portCheck(db, value ?? 0)
+      if (!check.available) fields[field] = check.msg
+    }
+    if (n.nasHttpPort === n.nasHttpsPort) fields['network.nasHttpsPort'] ??= sameNasPorts
+    return
+  }
+  const iface = db.networks.find((candidate) => candidate.iface === n.iface)
+  if (!iface) {
+    fields['network.iface'] = n.iface
+      ? {
+          key: msg(
+            "The NAS no longer has the network {network}. Choose a network again in Settings, or use the NAS's address.",
+          ),
+          args: { network: n.iface },
+        }
+      : { key: msg('Choose a network') }
+    return
+  }
+  if (n.ip.trim()) {
+    const held = db.installed && db.config?.network.mode === 'own' && db.config.network.ip === n.ip
+    const check = ipCheck(db, n.iface, n.ip, held)
+    if (!check.valid || !check.available) fields['network.ip'] = check.msg
+  }
+}
+
+function validateConfig(db: MockDb, config: Partial<Config> | undefined): Record<string, Msg> {
   const fields: Record<string, Msg> = {}
-  if (!config?.folders || !config.user || typeof config.port !== 'number') {
+  if (!config?.folders || !config.user || !config.network) {
     return { folders: { key: msg('The request was not understood') } }
   }
   Object.assign(fields, configFolderProblems(config as Config))
-  const portMsg = portProblem(String(config.port))
-  if (portMsg) fields.port = portMsg
-  else {
-    const check = portCheck(db, config.port, own)
-    if (!check.available) fields.port = check.msg
+  for (const folder of chosenFolders(config as Config)) {
+    if (fields[folder.field] || (folder.kind !== 'certificates' && folder.kind !== 'other'))
+      continue
+    if (!db.folders[normalizeFolder(folder.path)]) {
+      fields[folder.field] = {
+        key: msg('This folder does not exist. Create it in File Station, or choose another one.'),
+      }
+    }
   }
+  validateNetwork(db, config.network, fields)
   if (!db.users.some((user) => user.name === config.user?.name)) {
     fields.user = { key: msg('This NAS user no longer exists') }
   }
   return fields
 }
 
-function portCheck(db: MockDb, port: number, own: number | null): PortCheck {
-  const problem = portProblem(String(port))
+function portCheck(db: MockDb, port: number): PortCheck {
+  const problem = nasPortProblem(String(port))
   if (problem) return { valid: false, available: false, usedBy: null, msg: problem }
-  if (port === own)
-    return { valid: true, available: true, usedBy: null, msg: { key: msg('This port is free') } }
+  const free = { key: msg('This port is free') }
+  if (ownPorts(db).includes(port)) return { valid: true, available: true, usedBy: null, msg: free }
   const used = db.ports[port]
-  if (!used)
-    return { valid: true, available: true, usedBy: null, msg: { key: msg('This port is free') } }
+  if (!used) return { valid: true, available: true, usedBy: null, msg: free }
   const message: Msg =
     used.kind === 'qts'
-      ? { key: msg('QTS uses this port') }
+      ? { key: msg("QTS's own pages use this port. Choose another one.") }
       : used.kind === 'container'
-        ? { key: msg('Another container uses this port ({name})'), args: { name: used.name ?? '' } }
-        : used.name
-          ? {
-              key: msg('Another program on the NAS uses this port ({name})'),
-              args: { name: used.name },
-            }
-          : { key: msg('Another program on the NAS uses this port') }
+        ? {
+            key: msg('The container {name} uses this port. Choose another one.'),
+            args: { name: used.name ?? '' },
+          }
+        : { key: msg('Another program on the NAS uses this port. Choose another one.') }
   return { valid: true, available: false, usedBy: used, msg: message }
+}
+
+function ipToNumber(ip: string): number {
+  return ip.split('.').reduce((n, part) => n * 256 + Number(part), 0)
+}
+
+function ipCheck(db: MockDb, iface: string, ip: string, held = false): IpCheck {
+  const answer = (
+    valid: boolean,
+    available: boolean,
+    reason: IpCheck['reason'],
+    message: Msg,
+    extra: Partial<IpCheck> = {},
+  ): IpCheck => ({ valid, available, reason, msg: message, mac: null, name: null, ...extra })
+  const on = db.networks.find((candidate) => candidate.iface === iface)
+  if (!on) return answer(false, false, null, { key: msg('Choose a network') })
+  const form = addressFormProblem(ip)
+  if (form) return answer(false, false, null, form)
+  const address = ip.trim()
+  const [base = '0.0.0.0', bits = '0'] = (on.subnet ?? '0.0.0.0/0').split('/')
+  const mask = Number(bits) === 0 ? 0 : (0xffffffff << (32 - Number(bits))) >>> 0
+  const network = (ipToNumber(base) & mask) >>> 0
+  const broadcast = (network | (~mask >>> 0)) >>> 0
+  const n = ipToNumber(address)
+  const range = { first: on.first ?? '', last: on.last ?? '' }
+  if ((n & mask) >>> 0 !== network) {
+    return answer(false, false, null, {
+      key: msg("This address is not on {network}'s network. Use one from {first} to {last}."),
+      args: { network: on.name, ...range },
+    })
+  }
+  if (n === network || n === broadcast) {
+    return answer(false, false, null, {
+      key: msg('The network keeps this address for itself. Use one from {first} to {last}.'),
+      args: range,
+    })
+  }
+  if (address === on.nasAddress) {
+    return answer(false, false, null, {
+      key: msg(
+        "This is the NAS's own address. To share it, choose “Use the NAS's address” instead.",
+      ),
+    })
+  }
+  if (address === on.gateway) {
+    return answer(false, false, null, {
+      key: msg("This is the router's address. Choose another one."),
+    })
+  }
+  const user = db.addresses[address]
+  if (user && 'container' in user) {
+    return answer(
+      true,
+      false,
+      'container',
+      {
+        key: msg('The container {name} already uses this address. Choose another one.'),
+        args: { name: user.container },
+      },
+      { name: user.container },
+    )
+  }
+  if (db.probeBroken) {
+    return answer(true, true, 'unchecked', {
+      key: msg(
+        "Can't check right now whether another device uses this address. You can go on; the install checks again.",
+      ),
+    })
+  }
+  if (user && 'mac' in user && !held) {
+    return answer(
+      true,
+      false,
+      'lan',
+      {
+        key: msg(
+          'A device is using this address right now (MAC address {mac}). Choose another one.',
+        ),
+        args: { mac: user.mac },
+      },
+      { mac: user.mac },
+    )
+  }
+  return answer(true, true, null, { key: msg('No device is using this address right now') })
 }
 
 function folderNotes(db: MockDb, config: Config): FolderNotes {
@@ -165,7 +321,120 @@ function folderNotes(db: MockDb, config: Config): FolderNotes {
       }
     }
   })
+  const user = config.user.name
+  const certs = normalizeFolder(config.folders.certificates)
+  if (config.folders.certificates.trim() && !fields['folders.certificates']) {
+    const owner = chosenFolders(config).find(
+      (folder) =>
+        (folder.kind === 'data' || folder.kind === 'cache' || folder.kind === 'backup') &&
+        isWithin(certs, normalizeFolder(folder.path)) &&
+        certs !== normalizeFolder(folder.path),
+    )
+    if (owner) {
+      const inside = `${owner.inside}${certs.slice(normalizeFolder(owner.path).length)}`
+      fields['folders.certificates'] = {
+        level: 'warning',
+        msg:
+          owner.kind === 'data'
+            ? {
+                key: msg(
+                  'This folder is inside the data folder, so Vault for iCloud already reads it, as {path}. Leave this field empty.',
+                ),
+                args: { path: inside },
+              }
+            : {
+                key: msg(
+                  'This folder is inside the {kind} folder, so Vault for iCloud already sees it, at {path}. There is no need to add it.',
+                ),
+                args: { kind: owner.kind, path: inside },
+              },
+      }
+    } else if (!db.folders[certs]) {
+      fields['folders.certificates'] = {
+        level: 'error',
+        msg: {
+          key: msg('This folder does not exist. Create it in File Station, or choose another one.'),
+        },
+      }
+    } else if (certs.startsWith('/share/Web/certs/photos.example.com')) {
+      fields['folders.certificates'] = {
+        level: 'info',
+        msg: {
+          key: msg(
+            'Found {count} certificate or key files, such as {fileName}; the run-as user {user} can read them.',
+          ),
+          args: { count: 3, fileName: 'fullchain.pem', user },
+        },
+      }
+    } else {
+      fields['folders.certificates'] = {
+        level: 'warning',
+        msg: {
+          key: msg(
+            'This folder has no .pem, .crt, .cer or .key files. You can enter it and put the certificate in later, or enter the folder that holds it.',
+          ),
+        },
+      }
+    }
+  }
+  config.folders.extra.forEach((folder, index) => {
+    const field = `folders.extra.${index}.host`
+    if (fields[field]) return
+    const path = normalizeFolder(folder.host)
+    if (!db.folders[path]) {
+      fields[field] = {
+        level: 'error',
+        msg: {
+          key: msg('This folder does not exist. Create it in File Station, or choose another one.'),
+        },
+      }
+    } else if (isWithin(path, '/share/Archive')) {
+      fields[field] = {
+        level: 'warning',
+        msg: {
+          key: msg(
+            "The run-as user {user} can't read this folder yet. Give it read access in File Station.",
+          ),
+          args: { user },
+        },
+      }
+    } else {
+      fields[field] = {
+        level: 'info',
+        msg: { key: msg('The folder exists; the run-as user {user} can read it.'), args: { user } },
+      }
+    }
+  })
   return { fields }
+}
+
+/** Where the website is, as the manager says it (`GET /service`). */
+function addressBody(db: MockDb): Address | null {
+  const config = db.config
+  if (!config) return null
+  const n = config.network
+  if (n.mode === 'nas') return { ip: null, since: null, moved: null, network: null }
+  const network = db.networks.find((candidate) => candidate.iface === n.iface) ?? null
+  const running = db.container?.status !== 'stopped' && db.container?.status !== 'exited'
+  if (n.ip) return { ip: n.ip, since: null, moved: null, network }
+  const lease = db.lease
+  return {
+    ip: running && lease ? lease.ip : null,
+    since: lease ? iso(lease.since) : null,
+    moved: lease?.moved ? { from: lease.moved.from, at: iso(lease.moved.at) } : null,
+    network,
+  }
+}
+
+/** A config as the manager keeps it: the network's fields of its mode, a MAC address. */
+function normalized(config: Config): Config {
+  const next = copy(config)
+  if (next.network.mode === 'own') {
+    next.network.nasHttpPort = null
+    next.network.nasHttpsPort = null
+  }
+  next.network.mac ||= defaultConfig.network.mac
+  return next
 }
 
 function serviceBody(db: MockDb, now: number): Service {
@@ -176,6 +445,8 @@ function serviceBody(db: MockDb, now: number): Service {
       installed: true,
       container: db.container,
       config: db.config,
+      address: addressBody(db),
+      https: null,
       setupCode: db.setupCode,
       job,
     }
@@ -184,9 +455,11 @@ function serviceBody(db: MockDb, now: number): Service {
     installed: false,
     container: null,
     config: null,
+    address: null,
+    https: null,
     setupCode: null,
     job,
-    defaults: copy(defaultConfig),
+    defaults: { ...copy(defaultConfig), network: { ...copy(defaultConfig.network), mac: db.mac } },
     previous: db.previous,
     previousKind: db.previous ? db.previousKind : null,
     image: {
@@ -345,11 +618,14 @@ export function createHandlers(store: MockStore) {
         if (db.installed) return fail(409, 'conflict', { key: msg('The container already exists') })
         if (blocked) return blocked
         const body = await readJson<{ config: Config }>(request)
-        const fields = validateConfig(db, body?.config, null)
+        const fields = validateConfig(db, body?.config)
         if (Object.keys(fields).length) {
           return fail(422, 'validation', { key: msg('Check the fields marked in red') }, { fields })
         }
-        const job = startJob(db, { kind: 'install', config: body?.config })
+        const job = startJob(db, {
+          kind: 'install',
+          config: body?.config ? normalized(body.config) : null,
+        })
         return ok({ jobId: job.id }, 202)
       }),
     ),
@@ -365,14 +641,15 @@ export function createHandlers(store: MockStore) {
         const blocked = busy(db, now)
         if (blocked) return blocked
         const body = await readJson<{ config: Config }>(request)
-        const fields = validateConfig(db, body?.config, db.config.port)
+        const fields = validateConfig(db, body?.config)
         if (Object.keys(fields).length) {
           return fail(422, 'validation', { key: msg('Check the fields marked in red') }, { fields })
         }
         if (JSON.stringify(body?.config) === JSON.stringify(db.config)) {
           return fail(409, 'no_changes', { key: msg('Nothing has changed') })
         }
-        return ok({ jobId: startJob(db, { kind: 'apply', config: body?.config }).id }, 202)
+        const config = body?.config ? normalized(body.config) : null
+        return ok({ jobId: startJob(db, { kind: 'apply', config }).id }, 202)
       }),
     ),
 
@@ -604,9 +881,60 @@ export function createHandlers(store: MockStore) {
       `${base}/check/port`,
       route(async ({ request, db }) => {
         const body = await readJson<{ port: number }>(request)
-        return ok(
-          portCheck(db, Number(body?.port), db.installed ? (db.config?.port ?? null) : null),
-        )
+        const port = Number(body?.port)
+        if (!Number.isInteger(port) || port < 1 || port > maxPort) {
+          return ok({
+            valid: false,
+            available: false,
+            usedBy: null,
+            msg: {
+              key: msg('Enter a port from {min} to {max}'),
+              args: { min: minNasPort, max: maxPort },
+            },
+          })
+        }
+        return ok(portCheck(db, port))
+      }),
+    ),
+
+    http.post(
+      `${base}/check/ip`,
+      route(async ({ request, db }) => {
+        const body = await readJson<{ iface: string; ip: string }>(request)
+        const held =
+          db.installed && db.config?.network.mode === 'own' && db.config.network.ip === body?.ip
+        return ok(ipCheck(db, body?.iface ?? '', body?.ip ?? '', held))
+      }),
+    ),
+
+    http.get(
+      `${base}/networks`,
+      route(({ db }) => ok({ networks: db.networks }), { docker: false }),
+    ),
+
+    http.get(
+      `${base}/network/mapping`,
+      route(({ request, db }) => {
+        const url = new URL(request.url)
+        const http = Number(url.searchParams.get('httpPort'))
+        const https = Number(url.searchParams.get('httpsPort'))
+        const usable = (port: number) => portCheck(db, port).available
+        if (http !== https && usable(http) && usable(https)) {
+          return ok({ nasHttpPort: http, nasHttpsPort: https })
+        }
+        let first = 8484
+        while (!usable(first)) first += 1
+        let second = Math.max(8485, first + 1)
+        while (!usable(second) || second === first) second += 1
+        return ok({ nasHttpPort: first, nasHttpsPort: second })
+      }),
+    ),
+
+    http.post(
+      `${base}/service/address/seen`,
+      route(({ db }) => {
+        if (db.lease) db.lease.moved = null
+        return ok({})
       }),
     ),
 

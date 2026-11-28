@@ -7,7 +7,30 @@
 import { copy, defaultConfig, iso, releases, upToDate, type MockDb } from './db'
 import { failureKey, startJob, totalMs } from './sim'
 
-import type { JobKind } from '@/api/types'
+import type { Config, JobKind } from '@/api/types'
+
+/** The config with the NAS's port of the website changed (the apply the held jobs show). */
+function withNasPort(config: Config, port: number): Config {
+  const next = copy(config)
+  next.network.nasHttpPort = port
+  return next
+}
+
+/** The config with an address of its own: fixed (`ip`) or from the router (''). */
+function withOwnAddress(config: Config, ip: string): Config {
+  const next = copy(config)
+  next.network = {
+    ...next.network,
+    mode: 'own',
+    iface: 'bond0',
+    ip,
+    httpPort: 80,
+    httpsPort: 443,
+    nasHttpPort: null,
+    nasHttpsPort: null,
+  }
+  return next
+}
 
 /** 10:23:12 in Taipei, where the end-to-end tests run: the times of held jobs read as in the designs. */
 const heldStart = Date.parse('2026-11-24T02:23:12Z')
@@ -189,7 +212,7 @@ export const tweaks: Record<string, (db: MockDb) => void> = {
     if (!db.config) return
     const job = startJob(db, {
       kind: 'apply',
-      config: { ...copy(db.config), port: 8090 },
+      config: withOwnAddress(db.config, '192.168.1.50'),
       startedAt: heldStart,
     })
     job.frozenAt = 4_000 + 6_000
@@ -199,11 +222,99 @@ export const tweaks: Record<string, (db: MockDb) => void> = {
     db.failures.apply = 'health_timeout'
     const job = startJob(db, {
       kind: 'apply',
-      config: { ...copy(db.config), port: 8090 },
+      config: withOwnAddress(db.config, '192.168.1.50'),
       startedAt: heldStart,
     })
     job.frozenAt = totalMs(job)
     job.applied = true
+  },
+  'job-apply-done': (db) => {
+    if (!db.config) return
+    const config = withOwnAddress(db.config, '192.168.1.50')
+    const job = startJob(db, { kind: 'apply', config, startedAt: heldStart })
+    job.frozenAt = totalMs(job)
+    job.applied = true
+    job.result = { changed: ['network'], restartedAt: iso(heldStart + 31_000), downtimeSeconds: 31 }
+    db.config = config
+  },
+  'job-apply-taken': (db) => {
+    if (!db.config) return
+    db.failures.apply = 'address_in_use'
+    const job = startJob(db, {
+      kind: 'apply',
+      config: withOwnAddress(db.config, '192.168.1.40'),
+      startedAt: heldStart,
+    })
+    job.frozenAt = totalMs(job)
+    job.applied = true
+  },
+  'job-ports': (db) => {
+    if (!db.config) return
+    const from = {
+      httpPort: 8484,
+      httpsPort: 8485,
+      nasHttpPort: 8484,
+      nasHttpsPort: 8485,
+    }
+    const to = { ...from, httpsPort: 9443, nasHttpsPort: 9443 }
+    const job = startJob(db, {
+      kind: 'ports',
+      origin: 'service',
+      ports: { from, to },
+      startedAt: heldStart,
+    })
+    job.frozenAt = 6_000 + 2_000 + 2_000 + 9_000
+  },
+  'job-install-dhcp': (db) => {
+    const job = startJob(db, {
+      kind: 'install',
+      config: withOwnAddress(db.previous ?? copy(defaultConfig), ''),
+      startedAt: heldStart,
+    })
+    job.frozenAt = 1000 + 38_000 + 2_000 + 18_000
+  },
+  'job-install-no-address': (db) => {
+    db.failures.install = 'address_timeout'
+    const config = withOwnAddress(db.previous ?? copy(defaultConfig), '')
+    const job = startJob(db, { kind: 'install', config, startedAt: heldStart })
+    job.frozenAt = totalMs(job)
+    job.applied = true
+    db.previous = config
+    db.previousKind = 'failed'
+  },
+  // The network
+  'own-fixed': (db) => {
+    if (db.config) db.config = withOwnAddress(db.config, '192.168.1.50')
+  },
+  'own-dhcp': (db) => {
+    if (!db.config) return
+    db.config = withOwnAddress(db.config, '')
+    db.lease = { ip: '192.168.1.57', since: Date.parse('2026-11-24T02:16:40Z'), moved: null }
+  },
+  moved: (db) => {
+    if (!db.config) return
+    db.config = withOwnAddress(db.config, '')
+    db.lease = {
+      ip: '192.168.1.57',
+      since: Date.now() - 3 * 3_600_000,
+      moved: { from: '192.168.1.48', at: Date.now() - 3 * 3_600_000 },
+    }
+  },
+  mapped: (db) => {
+    if (db.config) db.config.network.nasHttpsPort = 9443
+  },
+  'more-folders': (db) => {
+    if (!db.config) return
+    db.config.folders.certificates = '/share/Web/certs/photos.example.com'
+    db.config.folders.extra = [
+      { host: '/share/Public/scan-inbox', container: '/mnt/scan-inbox', readOnly: true },
+    ]
+  },
+  'no-networks': (db) => {
+    db.networks = []
+  },
+  'probe-broken': (db) => {
+    db.probeBroken = true
   },
   'job-cancelled': (db) => {
     db.failures.cancel = true
@@ -283,6 +394,7 @@ export const tweaks: Record<string, (db: MockDb) => void> = {
 
 const heldKinds: Record<string, JobKind> = {
   install: 'install',
+  ports: 'ports',
   upgrade: 'upgrade',
   package: 'package_upgrade',
   apply: 'apply',
@@ -306,15 +418,18 @@ function holdJob(db: MockDb, name: string): boolean {
     ;(db.failures as Record<string, unknown>)[failureKey[kind]] = reason
   }
   const upgrade = kind === 'upgrade' || kind === 'package_upgrade'
+  const from = { httpPort: 8484, httpsPort: 8485, nasHttpPort: 8484, nasHttpsPort: 8485 }
   const job = startJob(db, {
     kind,
+    origin: kind === 'ports' ? 'service' : 'page',
+    ports: kind === 'ports' ? { from, to: { ...from, httpsPort: 9443, nasHttpsPort: 9443 } } : null,
     from: kind === 'package_upgrade' ? '1.1.0' : upgrade ? '1.3.2' : null,
     to: kind === 'package_upgrade' ? '1.2.0' : upgrade ? '1.4.0' : null,
     config:
       kind === 'install'
         ? (db.previous ?? copy(defaultConfig))
         : kind === 'apply' && db.config
-          ? { ...copy(db.config), port: 8090 }
+          ? withNasPort(db.config, 8090)
           : null,
     startedAt: heldStart,
   })

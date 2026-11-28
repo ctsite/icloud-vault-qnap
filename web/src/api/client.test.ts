@@ -19,7 +19,10 @@ describe('the API client', () => {
         marker: request.headers.get('X-Icv-Request'),
       })
     })
-    await endpoints.apply({ ...defaultConfig, port: 8090 })
+    await endpoints.apply({
+      ...defaultConfig,
+      network: { ...defaultConfig.network, nasHttpPort: 8090 },
+    })
     expect(seen.at(-1)).toEqual({ method: 'POST', override: 'PUT', marker: '1' })
     await expect(endpoints.remove()).rejects.toMatchObject({ code: 'busy' })
     expect(seen.at(-1)).toEqual({ method: 'POST', override: 'DELETE', marker: '1' })
@@ -39,10 +42,12 @@ describe('the API client', () => {
     })
     api.reset('fresh')
     const invalid = await endpoints
-      .install({ ...defaultConfig, port: 8080 })
+      .install({ ...defaultConfig, network: { ...defaultConfig.network, nasHttpPort: 8080 } })
       .catch((caught: unknown) => caught as ApiError)
     expect(invalid).toMatchObject({ code: 'validation' })
-    expect((invalid as ApiError).fields.port).toEqual({ key: 'QTS uses this port' })
+    expect((invalid as ApiError).fields['network.nasHttpPort']).toEqual({
+      key: "QTS's own pages use this port. Choose another one.",
+    })
   })
 
   it('is refused without the page header (as a form on another site would be)', async () => {

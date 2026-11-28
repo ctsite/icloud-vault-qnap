@@ -7,9 +7,12 @@ import {
   isWithin,
   nextPhotoMount,
   normalizeFolder,
+  placeProblem,
+  suggestPlace,
 } from './folders'
 
 import type { Config } from '@/api/types'
+import { defaultConfig } from '@/mocks/db'
 
 function config(data: string, cache: string, ...photos: string[]): Config {
   return {
@@ -20,8 +23,10 @@ function config(data: string, cache: string, ...photos: string[]): Config {
         host,
         container: index ? `/icloud${index + 1}` : '/icloud',
       })),
+      certificates: '',
+      extra: [],
     },
-    port: 8484,
+    network: defaultConfig.network,
     user: { name: 'photos', uid: 1001, gid: 100 },
   }
 }
@@ -100,5 +105,51 @@ describe('folder rules', () => {
     ])
     expect(crumbs('/share').map((crumb) => crumb.path)).toEqual(['/share'])
     expect(crumbs('/etc')).toEqual([{ name: 'share', path: '/share' }])
+  })
+})
+
+describe('the certificate folder and the other folders', () => {
+  it('may not be a data, cache or backup folder, nor hold one', () => {
+    const same = config('/share/A/data', '/share/A/cache', '/share/P')
+    same.folders.certificates = '/share/P'
+    expect(configFolderProblems(same)['folders.certificates']).toEqual({
+      key: "This is a {kind} folder; it can't also be the certificate folder. Put the certificate in another folder.",
+      args: { kind: 'backup' },
+    })
+    const inside = config('/share/A/data', '/share/A/cache', '/share/P')
+    inside.folders.certificates = '/share/A/data/tls'
+    expect(configFolderProblems(inside)).toEqual({})
+    const around = config('/share/A/data', '/share/B/cache', '/share/P')
+    around.folders.certificates = '/share/A'
+    expect(configFolderProblems(around)['folders.certificates']?.args).toEqual({
+      kind: 'data',
+      path: '/share/A/data',
+    })
+  })
+
+  it('places other folders where Vault for iCloud has nothing of its own', () => {
+    const c = config('/share/A/data', '/share/A/cache', '/share/P')
+    c.folders.extra = [{ host: '/share/P/2019', container: '/mnt/2019', readOnly: true }]
+    expect(configFolderProblems(c)['folders.extra.0.host']).toEqual({
+      key: 'This folder is inside the {kind} folder, so Vault for iCloud already sees it, at {path}. There is no need to add it.',
+      args: { kind: 'backup', path: '/icloud/2019' },
+    })
+    expect(placeProblem('/mnt/scan', '/share/Q/scan', [])).toBeNull()
+    expect(placeProblem('mnt/scan', '/share/Q/scan', [])?.key).toBe(
+      'The place starts with /, for example /mnt/import.',
+    )
+    expect(placeProblem('/certs/x', '/share/Q/scan', [])?.args).toEqual({ example: '/mnt/scan' })
+    expect(placeProblem('/data', '/share/Q/scan', [])?.args).toEqual({
+      path: '/data',
+      what: 'data',
+      example: '/mnt/scan',
+    })
+    expect(placeProblem('/icloud2/x', '/share/Q/scan', [])?.args?.what).toBe('backups')
+    expect(placeProblem('/usr/local', '/share/Q/scan', [])?.args?.root).toBe('/usr')
+    expect(placeProblem('/mnt/scan/a', '/share/Q/scan', ['/mnt/scan'])?.args).toEqual({
+      path: '/mnt/scan',
+      example: '/mnt/scan-2',
+    })
+    expect(suggestPlace('/share/Public/scan inbox', [])).toBe('/mnt/scan-inbox')
   })
 })

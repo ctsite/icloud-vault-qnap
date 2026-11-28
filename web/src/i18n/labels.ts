@@ -57,7 +57,9 @@ export function jobActivity(t: TFunction, job: Job): string {
     case 'install':
       return t('Vault for iCloud is being installed')
     case 'apply':
-      return t('The new settings are being applied')
+      return t('The changes are being applied')
+    case 'ports':
+      return t('Vault for iCloud asked for new ports; the container is being made again')
     case 'upgrade':
       return job.origin === 'service'
         ? t('Vault for iCloud asked to upgrade to {version}; the upgrade is running', {
@@ -77,15 +79,17 @@ export function jobActivity(t: TFunction, job: Job): string {
   }
 }
 
-/** The title of a job's page while it runs. */
-export function jobRunningTitle(t: TFunction, job: Job): string {
+/** The title of a job's page while it runs; `version` is what an install installs. */
+export function jobRunningTitle(t: TFunction, job: Job, version = ''): string {
   switch (job.kind) {
     case 'install':
-      return t('Installing Vault for iCloud')
+      return t('Installing Vault for iCloud {version}', { version })
     case 'apply':
-      return t('Applying the new settings')
+      return t('Applying the changes')
+    case 'ports':
+      return t('Changing the ports')
     case 'upgrade':
-      return t('Upgrading the service to {version}', { version: job.to ?? '' })
+      return t('Upgrading to {version}', { version: job.to ?? '' })
     case 'package_upgrade':
       return t('Upgrading the package to {version}', { version: job.to ?? '' })
     case 'start':
@@ -105,9 +109,10 @@ export function jobDoneTitle(t: TFunction, job: Job): string {
   if (job.status !== 'succeeded') {
     switch (job.kind) {
       case 'install':
-        return t("Vault for iCloud wasn't installed")
+        return t("The install didn't finish")
       case 'apply':
-        return t("The new settings weren't applied")
+      case 'ports':
+        return t("The changes weren't applied")
       case 'upgrade':
       case 'package_upgrade':
         return t("The upgrade didn't finish")
@@ -125,7 +130,8 @@ export function jobDoneTitle(t: TFunction, job: Job): string {
     case 'install':
       return t('Vault for iCloud is installed')
     case 'apply':
-      return t('The new settings are in use')
+    case 'ports':
+      return t('The changes are applied')
     case 'upgrade':
       return t('Upgraded to {version}', { version: job.to ?? '' })
     case 'package_upgrade':
@@ -155,7 +161,20 @@ export function failureReason(t: TFunction, failure: Failure, kind: JobKind): st
           })
         : t('There is not enough free space on the NAS for the download.')
     case 'port_in_use':
-      return t('Something else on the NAS took the port in the meantime.')
+      return failure.port
+        ? t('Something else on the NAS took port {port} in the meantime.', { port: failure.port })
+        : t('Something else on the NAS took the port in the meantime.')
+    case 'address_in_use':
+      return failure.mac
+        ? t('{address} is already used by another device (MAC address {mac}).', {
+            address: failure.address ?? '',
+            mac: failure.mac,
+          })
+        : t('{address} is already used by another container.', { address: failure.address ?? '' })
+    case 'address_timeout':
+      return t('The router gave no address.')
+    case 'network_missing':
+      return t('The NAS no longer has the network {network}.', { network: failure.network ?? '' })
     case 'folder_unwritable':
       return t("The run-as user can't write to one of the folders.")
     case 'health_timeout':
@@ -200,6 +219,12 @@ export function failureAdvice(t: TFunction, failure: Failure): string {
       return t('Free some space on the system volume, then try again.')
     case 'port_in_use':
       return t('Choose another port, then try again.')
+    case 'address_in_use':
+      return t('Choose another address and try again.')
+    case 'address_timeout':
+      return t('Make sure DHCP is on for this network, or use a fixed address.')
+    case 'network_missing':
+      return t("Choose a network again in Settings, or use the NAS's address.")
     case 'folder_unwritable':
       return t(
         'Give the run-as user write access to the folders in File Station, or choose other folders.',

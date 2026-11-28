@@ -2,58 +2,104 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { FolderBrowser } from './folder-browser'
+import { InstallSteps } from './install-steps'
 
 import { ApiError } from '@/api/client'
 import { endpoints } from '@/api/endpoints'
-import type { Config, Msg } from '@/api/types'
+import type { Config, Msg, Network } from '@/api/types'
 import { navigate } from '@/app/route'
 import { usePage } from '@/app/state'
-import { DownloadIcon, KeyIcon, PackageIcon } from '@/components/icons/icons'
-import { Main } from '@/components/shell/header'
+import {
+  AlertCircleIcon,
+  DownloadIcon,
+  KeyIcon,
+  LockIcon,
+  ShieldIcon,
+} from '@/components/icons/icons'
+import { BottomBar, Main } from '@/components/shell/header'
 import { Alert } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { MsgText } from '@/components/ui/msg-text'
-import { StepBar } from '@/components/ui/stepper'
 import {
   useFolderNotes,
   useNasUsers,
-  usePortCheck,
+  useNetworks,
   userLabel,
   type FieldNote,
 } from '@/features/config/checks'
-import { FolderFields, PortField, UserField, type BrowseTarget } from '@/features/config/fields'
+import { browseTitle, pathOf, withPath, type BrowseTarget } from '@/features/folders/browse'
+import {
+  FoldersStayCard,
+  MoreFoldersCard,
+  OwnedFoldersCard,
+  PlacesCard,
+} from '@/features/folders/folders'
+import { AddressPlate } from '@/features/network/address'
+import {
+  draftOf,
+  installDefaults,
+  networkOf,
+  useNetworkChecks,
+  type NetworkDraft,
+} from '@/features/network/draft'
+import { NetworkChoice } from '@/features/network/network-fields'
 import { configFolderProblems, normalizeFolder } from '@/lib/folders'
 import { formatBytes } from '@/lib/format'
-import { parsePort, serviceUrl } from '@/lib/port'
-import { cn } from '@/lib/utils'
+import { addressText, interfaceOf, sharedPorts, websiteAddress } from '@/lib/network'
 
 type Step = 0 | 1 | 2
+
+/** The network before the manager has said anything (never shown: the wizard waits for the defaults). */
+const fallbackNetwork: Network = {
+  mode: 'nas',
+  iface: '',
+  ip: '',
+  mac: '',
+  httpPort: sharedPorts.http,
+  httpsPort: sharedPorts.https,
+  nasHttpPort: sharedPorts.http,
+  nasHttpsPort: sharedPorts.https,
+}
 
 function normalized(config: Config): Config {
   return {
     ...config,
     folders: {
+      ...config.folders,
       data: normalizeFolder(config.folders.data),
       cache: normalizeFolder(config.folders.cache),
       photos: config.folders.photos.map((folder) => ({
         ...folder,
         host: normalizeFolder(folder.host),
       })),
+      certificates: config.folders.certificates.trim()
+        ? normalizeFolder(config.folders.certificates)
+        : '',
+      extra: config.folders.extra.map((folder) => ({
+        ...folder,
+        host: normalizeFolder(folder.host),
+        container: normalizeFolder(folder.container),
+      })),
     },
   }
 }
 
-/** The first install: folders, then port and run-as user, then a summary and "Create and start". */
+/** The manager's field errors of one part of the config. */
+function fieldsOf(fields: Record<string, Msg>, prefix: string): Record<string, Msg> {
+  return Object.fromEntries(Object.entries(fields).filter(([field]) => field.startsWith(prefix)))
+}
+
+/** The first install: folders (and the run-as user), the network, then a summary and "Install and start". */
 export function Wizard() {
   const { t } = useTranslation()
   const { service, refresh } = usePage()
   const start = service.previous ?? service.defaults
   const [config, setConfig] = useState<Config | null>(start ?? null)
-  const [portText, setPortText] = useState(String(start?.port ?? ''))
+  const [typedDraft, setDraft] = useState<NetworkDraft>(draftOf(start?.network ?? fallbackNetwork))
   const [step, setStep] = useState<Step>(0)
   const [browsing, setBrowsing] = useState<BrowseTarget | null>(null)
-  const [touched, setTouched] = useState<Set<string>>(new Set())
   const [submitted, setSubmitted] = useState(false)
   const [serverFields, setServerFields] = useState<Record<string, Msg>>({})
   const [submitError, setSubmitError] = useState<ApiError | null>(null)
@@ -62,8 +108,16 @@ export function Wizard() {
   const browseReturn = useRef<HTMLElement | null>(null)
   const firstRender = useRef(true)
   const users = useNasUsers()
+  const networks = useNetworks()
   const notes = useFolderNotes(config)
-  const portState = usePortCheck(portText)
+  // An own address is on the default network until another one is chosen.
+  const fallbackIface = networks?.find((n) => n.default) ?? networks?.[0]
+  const draft: NetworkDraft =
+    fallbackIface && !networks?.some((n) => n.iface === typedDraft.iface)
+      ? { ...typedDraft, iface: fallbackIface.iface }
+      : typedDraft
+  const checks = useNetworkChecks(draft, null, networks, { servicePorts: true })
+  const pageHost = window.location.hostname
 
   // Each step starts at its heading, for keyboards and screen readers.
   useEffect(() => {
@@ -78,17 +132,34 @@ export function Wizard() {
 
   if (!config) return null
 
+  const network = networkOf(draft)
+  const iface = interfaceOf(networks, draft.iface)
+  const address = websiteAddress(network, null, pageHost, iface)
+  const url = addressText(address)
+
+  // The notes under the folder fields: the rules' errors (once someone has gone on), then the manager's.
   const folderNotes: Record<string, FieldNote> = {}
-  for (const [field, note] of Object.entries(notes)) folderNotes[field] = note
+  const lockedReadOnly = new Set<string>()
+  for (const [field, note] of Object.entries(notes)) {
+    folderNotes[field] = note
+    if (note.readOnly) lockedReadOnly.add(field)
+  }
   for (const [field, problem] of Object.entries(problems)) {
-    if (submitted || touched.has(field)) folderNotes[field] = { level: 'error', msg: problem }
+    if (submitted || folderNotes[field]?.level === 'error') {
+      folderNotes[field] = { level: 'error', msg: problem }
+    }
   }
-  for (const [field, problem] of Object.entries(serverFields)) {
-    if (field.startsWith('folders')) folderNotes[field] = { level: 'error', msg: problem }
+  for (const [field, problem] of Object.entries(fieldsOf(serverFields, 'folders'))) {
+    folderNotes[field] = { level: 'error', msg: problem }
   }
+  const folderErrors = Object.values(folderNotes).filter((note) => note.level === 'error').length
 
   const update = (next: Config) => {
     setConfig(next)
+    setServerFields({})
+  }
+  const updateDraft = (next: NetworkDraft) => {
+    setDraft(next)
     setServerFields({})
   }
 
@@ -104,21 +175,7 @@ export function Wizard() {
   }
   const choose = (path: string) => {
     if (browsing === null) return
-    if (browsing === 'data') update({ ...config, folders: { ...config.folders, data: path } })
-    else if (browsing === 'cache')
-      update({ ...config, folders: { ...config.folders, cache: path } })
-    else {
-      update({
-        ...config,
-        folders: {
-          ...config.folders,
-          photos: config.folders.photos.map((folder, index) =>
-            index === browsing ? { ...folder, host: path } : folder,
-          ),
-        },
-      })
-    }
-    setTouched((previous) => new Set(previous).add(fieldOf(browsing)))
+    update(withPath(config, browsing, path))
     closeBrowser()
   }
 
@@ -127,6 +184,10 @@ export function Wizard() {
       document.querySelector<HTMLElement>('#main [aria-invalid="true"]')?.focus()
     })
   }
+
+  const serverNetwork = fieldsOf(serverFields, 'network')
+  const networkProblems = { ...checks.problems, ...serverNetwork }
+  const networkBlocked = Object.keys(networkProblems).length > 0
 
   const next = async () => {
     setSubmitted(true)
@@ -145,7 +206,7 @@ export function Wizard() {
           return
         }
       } catch (error) {
-        // Without an answer the manager still checks them when the container is created.
+        // Without an answer the manager still checks them at the install.
         if (!(error instanceof ApiError)) throw error
       }
       setConfig(normalized(config))
@@ -153,34 +214,29 @@ export function Wizard() {
       setSubmitted(false)
       setStep(1)
     } else if (step === 1) {
-      const port = parsePort(portText)
-      const portBad =
-        portState.state === 'invalid' ||
-        (portState.state === 'done' && !portState.check.available) ||
-        port === null
-      if (portBad || serverFields.user) {
+      if (networkBlocked || checks.checking) {
         focusFirstInvalid()
         return
       }
-      setConfig({ ...config, port })
       setSubmitted(false)
       setStep(2)
     }
   }
 
-  const create = async () => {
+  const install = async () => {
     setCreating(true)
     setSubmitError(null)
     try {
-      const started = await endpoints.install(config)
+      const started = await endpoints.install({ ...normalized(config), network })
       navigate({ name: 'job', id: started.jobId })
       await refresh()
     } catch (error) {
       if (!(error instanceof ApiError)) throw error
       if (error.code === 'validation') {
         setServerFields(error.fields)
+        setSubmitted(true)
         const fields = Object.keys(error.fields)
-        setStep(fields.some((field) => field.startsWith('folders')) ? 0 : 1)
+        setStep(fields.some((field) => field.startsWith('network')) ? 1 : 0)
       } else if (error.code === 'busy' && typeof error.details.jobId === 'string') {
         navigate({ name: 'job', id: error.details.jobId })
       } else {
@@ -191,336 +247,426 @@ export function Wizard() {
     }
   }
 
-  const steps = [
-    { label: t('Folders') },
-    { label: t('Port and run-as user') },
-    { label: t('Confirm') },
+  const titles = [
+    t('Where things go on the NAS'),
+    t("The website's address"),
+    t('Check, then install'),
   ]
-  const url = serviceUrl(config.port)
+  let blocked: string | null = null
+  if (step === 0 && submitted && folderErrors > 0) {
+    blocked = t('Fix or remove the {count} folders above to go on', { count: folderErrors })
+  }
+  if (step === 1 && submitted && networkBlocked) {
+    blocked = networkProblems['network.ip']
+      ? t('Choose an address no device uses to go on')
+      : t('Fix the fields marked in red to go on')
+  }
+  const plateCaption = t('After the install, the website is here')
+  const side = 'flex max-w-full min-w-0 flex-[0_1_420px] flex-col gap-4 max-md:flex-[1_1_100%]'
 
   return (
-    <Main>
-      <div className="flex flex-col gap-1.5">
-        <h1 ref={headingRef} tabIndex={-1} className="text-xl">
-          {t('Install Vault for iCloud')}
-        </h1>
+    <>
+      <Main>
+        <div className="flex flex-col gap-1.5">
+          <p className="text-cap text-muted-foreground">{t('Install Vault for iCloud')}</p>
+          <h1 ref={headingRef} tabIndex={-1} className="text-xl">
+            {titles[step]}
+          </h1>
+        </div>
+        <InstallSteps current={step} />
+
         {step === 0 ? (
-          <p className="max-w-[720px] text-sm text-muted-foreground">
-            {t(
-              "This package creates and manages the Vault for iCloud container on system-docker, QTS's own Docker, which Container Station's list does not show. Albums, iCloud accounts and users are set up on Vault for iCloud's own website.",
-            )}
-          </p>
-        ) : null}
-      </div>
-      <StepBar
-        steps={steps}
-        current={step}
-        label={t('Install steps')}
-        minWidth={150}
-        className="max-w-[720px]"
-      />
-
-      {step === 0 && service.previous ? (
-        <Alert tone="info" className="max-w-[820px]">
-          <p>
-            {service.previousKind === 'failed'
-              ? t(
-                  "These are the settings of the install that didn't finish. Change what the error was about, then create the container again.",
-                )
-              : t(
-                  'These are the folders of the container that was removed. A new container continues with the data in them.',
-                )}
-          </p>
-        </Alert>
-      ) : null}
-
-      {step === 0 ? (
-        <div className="flex flex-wrap items-start gap-5">
-          <Card
-            as="form"
-            noValidate
-            aria-label={t('Folders')}
-            className="flex min-w-0 flex-[999_1_520px] flex-col"
-            onSubmit={(event) => {
-              event.preventDefault()
-              void next()
-            }}
-          >
-            <div className="px-5 py-[22px] md:px-6">
-              <FolderFields
+          <div className="flex flex-wrap items-start gap-x-8 gap-y-6">
+            <div className="flex min-w-0 flex-[1_1_560px] flex-col gap-5">
+              {service.previous ? (
+                <Alert tone="info">
+                  <p>
+                    {service.previousKind === 'failed'
+                      ? t(
+                          "These are the settings of the install that didn't finish. Change what the error was about, then install again.",
+                        )
+                      : t(
+                          'These are the folders of the container that was removed. A new container continues with the data in them.',
+                        )}
+                  </p>
+                </Alert>
+              ) : (
+                <p className="max-w-[760px] text-sm text-muted-foreground">
+                  {t(
+                    'Vault for iCloud backs up the photos and files of iCloud to this NAS and serves a photo website. Choose its three kinds of folders first; the suggested places can be used as they are.',
+                  )}
+                </p>
+              )}
+              <OwnedFoldersCard
                 idPrefix="wizard"
                 config={config}
+                onConfig={update}
                 notes={folderNotes}
                 browsing={browsing}
-                onConfig={update}
                 onBrowse={openBrowser}
-                onBlur={(field) => setTouched((previous) => new Set(previous).add(field))}
+                users={users}
+                userError={serverFields.user ?? null}
+              />
+              <section aria-labelledby="more-folders" className="flex flex-col gap-3">
+                <h2 id="more-folders" className="flex items-baseline gap-2 px-1 text-md">
+                  {t('More folders for it to read')}
+                  <span className="text-cap font-normal text-muted-foreground">
+                    {t('Optional')}
+                  </span>
+                </h2>
+                <MoreFoldersCard
+                  idPrefix="wizard"
+                  config={config}
+                  onConfig={update}
+                  notes={folderNotes}
+                  browsing={browsing}
+                  onBrowse={openBrowser}
+                  readOnlyLocked={lockedReadOnly}
+                />
+              </section>
+            </div>
+            <div className={side}>
+              {browsing !== null ? (
+                <FolderBrowser
+                  title={browseTitle(t, browsing)}
+                  start={pathOf(config, browsing)}
+                  onChoose={choose}
+                  onClose={closeBrowser}
+                />
+              ) : null}
+              <FoldersStayCard />
+              <PlacesCard config={config} />
+            </div>
+          </div>
+        ) : null}
+
+        {step === 1 ? (
+          <div className="flex flex-wrap items-start gap-x-8 gap-y-6">
+            <div className="flex min-w-0 flex-[1_1_560px] flex-col gap-5">
+              <p className="max-w-[760px] text-sm text-muted-foreground">
+                {t(
+                  'After the install, your family opens the album at this address. You can change it later in Settings; photos and data stay as they are.',
+                )}
+              </p>
+              <NetworkChoice
+                idPrefix="wizard"
+                draft={draft}
+                onChange={updateDraft}
+                networks={networks}
+                checks={checks}
+                context="install"
+                saved={null}
+                showErrors={submitted}
+                serverFields={serverNetwork}
+                onMode={(mode) =>
+                  updateDraft(installDefaults(draft, mode, service.defaults?.network ?? network))
+                }
               />
             </div>
-            <WizardFooter>
-              <Button
-                type="submit"
-                variant="primary"
-                className="max-md:h-12 max-md:flex-1 max-md:text-[16px]"
-              >
-                {t('Next')}
-              </Button>
-            </WizardFooter>
-          </Card>
-          {browsing !== null ? (
-            <FolderBrowser
-              title={browseTitle(t, browsing)}
-              start={
-                browsing === 'data'
-                  ? config.folders.data
-                  : browsing === 'cache'
-                    ? config.folders.cache
-                    : (config.folders.photos[browsing]?.host ?? '')
-              }
-              onChoose={choose}
-              onClose={closeBrowser}
-            />
-          ) : null}
-        </div>
-      ) : null}
-
-      {step === 1 ? (
-        <Card
-          as="form"
-          noValidate
-          aria-label={t('Port and run-as user')}
-          className="flex max-w-[820px] flex-col"
-          onSubmit={(event) => {
-            event.preventDefault()
-            void next()
-          }}
-        >
-          <div className="flex flex-col gap-[22px] px-5 py-[22px] md:px-6">
-            <PortField
-              id="wizard-port"
-              label={t('Port on the NAS')}
-              value={portText}
-              state={portState}
-              submitError={serverFields.port ?? null}
-              hint={t(
-                'The website will be at {url}. Vault for iCloud listens on the same port inside the container.',
-                {
-                  url: serviceUrl(parsePort(portText) ?? config.port),
-                },
-              )}
-              onChange={(value) => {
-                setPortText(value)
-                setServerFields({})
-              }}
-            />
-            <UserField
-              id="wizard-user"
-              users={users}
-              value={config.user}
-              submitError={serverFields.user ?? null}
-              hint={t('Backed-up photo files will belong to this NAS user.')}
-              onChange={(user) => update({ ...config, user })}
-            />
+            <div className={side}>
+              <AddressPlate
+                caption={plateCaption}
+                address={address}
+                network={network}
+                iface={iface}
+                pageHost={pageHost}
+              />
+            </div>
           </div>
-          <WizardFooter>
-            <Button variant="ghost" onClick={() => setStep(0)}>
-              {t('Back')}
-            </Button>
-            <Button
-              type="submit"
-              variant="primary"
-              className="max-md:h-12 max-md:flex-1 max-md:text-[16px]"
-            >
-              {t('Next')}
-            </Button>
-          </WizardFooter>
-        </Card>
-      ) : null}
+        ) : null}
 
-      {step === 2 ? (
-        <>
-          <Card
-            as="section"
-            aria-labelledby="summary-title"
-            className="flex max-w-[820px] flex-col"
+        {step === 2 ? (
+          <div className="flex flex-wrap items-start gap-x-8 gap-y-6">
+            <div className="flex min-w-0 flex-[1_1_560px] flex-col gap-5">
+              <p className="text-[17px] leading-[26px]">
+                {url
+                  ? t(
+                      'Vault for iCloud {version} will run on this NAS, with its website at {url}; iCloud photos and files are backed up to {folder}, owned by {user}.',
+                      {
+                        version: service.image?.version ?? '',
+                        url,
+                        folder: config.folders.photos[0]?.host ?? '',
+                        user: config.user.name,
+                      },
+                    )
+                  : t(
+                      'Vault for iCloud {version} will run on this NAS, at an address the router gives; iCloud photos and files are backed up to {folder}, owned by {user}.',
+                      {
+                        version: service.image?.version ?? '',
+                        folder: config.folders.photos[0]?.host ?? '',
+                        user: config.user.name,
+                      },
+                    )}
+              </p>
+              <Summary
+                config={config}
+                network={draft}
+                networkName={iface?.name ?? draft.iface}
+                subnet={iface?.subnet ?? null}
+                version={service.image?.version ?? ''}
+                sizeBytes={service.image?.sizeBytes ?? 0}
+                onEdit={setStep}
+              />
+              {submitError ? (
+                <p role="alert" className="text-sm text-st-err">
+                  <MsgText msg={submitError.msg} />
+                </p>
+              ) : null}
+            </div>
+            <div className={side}>
+              <AddressPlate
+                caption={plateCaption}
+                address={address}
+                network={network}
+                iface={iface}
+                pageHost={pageHost}
+              />
+              <AfterInstall config={config} network={draft} />
+            </div>
+          </div>
+        ) : null}
+      </Main>
+      <BottomBar label={t('Install steps')}>
+        {blocked ? (
+          <p className="flex min-w-0 flex-1 items-center gap-2 text-sm font-semibold" role="status">
+            <AlertCircleIcon size={18} className="flex-none" />
+            {blocked}
+          </p>
+        ) : (
+          <p className="min-w-0 flex-1 text-sm text-[var(--glass-muted-foreground)] max-md:hidden">
+            {t('Step {step} of {of}', { step: step + 1, of: 3 })}
+          </p>
+        )}
+        {step > 0 ? (
+          <Button
+            variant="ghost"
+            className="max-md:h-12 max-md:flex-1"
+            onClick={() => {
+              setSubmitted(false)
+              setStep((step - 1) as Step)
+            }}
           >
-            <div className="px-5 pt-5 pb-2 md:px-6">
-              <h2 id="summary-title" className="text-lg">
-                {t('Confirm, then create the container')}
-              </h2>
-            </div>
-            <dl className="flex flex-col">
-              <SummaryRow
-                term={t('Service version')}
-                value={
-                  <span className="font-semibold">
-                    {t('Vault for iCloud {version}', { version: service.image?.version ?? '' })}
-                  </span>
-                }
-                sub={t("This package's default version, from {source}", {
-                  source: 'ghcr.io/ctsite/icloud-vault',
-                })}
-              />
-              <SummaryRow
-                term={t('Data')}
-                value={<span className="mono">{`${config.folders.data} → /data`}</span>}
-                change={t('Change the data folder')}
-                onChange={() => setStep(0)}
-              />
-              <SummaryRow
-                term={t('Cache')}
-                value={<span className="mono">{`${config.folders.cache} → /cache`}</span>}
-                change={t('Change the cache folder')}
-                onChange={() => setStep(0)}
-              />
-              <SummaryRow
-                term={t('Photo folders')}
-                value={
-                  <span className="flex flex-col">
-                    {config.folders.photos.map((folder) => (
-                      <span
-                        key={folder.container}
-                        className="mono"
-                      >{`${folder.host} → ${folder.container}`}</span>
-                    ))}
-                  </span>
-                }
-                change={t('Change the photo folders')}
-                onChange={() => setStep(0)}
-              />
-              <SummaryRow
-                term={t('Port')}
-                value={
-                  <span className="tabular-nums">
-                    {t('NAS {port} → container {port}', { port: config.port })}
-                  </span>
-                }
-                sub={t('The website will be at {url}', { url })}
-                change={t('Change the port')}
-                onChange={() => setStep(1)}
-              />
-              <SummaryRow
-                term={t('Run as')}
-                value={userLabel(t, config.user)}
-                sub={t('Backed-up photo files will belong to this NAS user')}
-                change={t('Change the run-as user')}
-                onChange={() => setStep(1)}
-              />
-            </dl>
-          </Card>
-          <ul className="flex max-w-[820px] flex-col gap-2.5 text-sm">
-            <li className="flex gap-2.5">
-              <DownloadIcon size={18} className="mt-0.5 text-muted-foreground" />
-              <span>
-                {t(
-                  "Creating downloads the image from GitHub's package registry, about {size}; the NAS needs internet access.",
-                  {
-                    size: formatBytes(service.image?.sizeBytes ?? 0),
-                  },
-                )}
-              </span>
-            </li>
-            <li className="flex gap-2.5">
-              <KeyIcon size={18} className="mt-0.5 text-muted-foreground" />
-              <span>
-                {t(
-                  'When it is done, this page shows the first-run setup code, to create the first administrator on the Vault for iCloud welcome page.',
-                )}
-              </span>
-            </li>
-            <li className="flex gap-2.5">
-              <PackageIcon size={18} className="mt-0.5 text-muted-foreground" />
-              <span>
-                {t('Removing the container or this package later never deletes these folders.')}
-              </span>
-            </li>
-          </ul>
-          {submitError ? (
-            <p role="alert" className="max-w-[820px] text-sm text-st-err">
-              <MsgText msg={submitError.msg} />
-            </p>
-          ) : null}
-          <div className="flex max-w-[820px] justify-end gap-2.5 max-md:sticky max-md:bottom-0 max-md:-mx-4 max-md:border-t max-md:border-border max-md:bg-background max-md:px-4 max-md:py-3">
-            <Button variant="ghost" onClick={() => setStep(1)}>
-              {t('Back')}
-            </Button>
-            <Button
-              variant="primary"
-              size="lg"
-              disabled={creating}
-              onClick={() => void create()}
-              className="max-md:flex-1"
-            >
-              {t('Create and start')}
-            </Button>
-          </div>
-        </>
-      ) : null}
-    </Main>
+            {t('Back')}
+          </Button>
+        ) : null}
+        {step < 2 ? (
+          <Button
+            variant="primary"
+            aria-disabled={blocked ? true : undefined}
+            className="max-md:h-12 max-md:flex-1"
+            onClick={() => void next()}
+          >
+            {t('Next')}
+          </Button>
+        ) : (
+          <Button
+            variant="primary"
+            disabled={creating}
+            className="max-md:h-12 max-md:flex-1"
+            onClick={() => void install()}
+          >
+            {t('Install and start')}
+          </Button>
+        )}
+      </BottomBar>
+    </>
   )
 }
 
-function fieldOf(target: BrowseTarget): string {
-  return target === 'data'
-    ? 'folders.data'
-    : target === 'cache'
-      ? 'folders.cache'
-      : `folders.photos.${target}.host`
-}
-
-function browseTitle(t: ReturnType<typeof useTranslation>['t'], target: BrowseTarget): string {
-  if (target === 'data') return t('Choose the data folder')
-  if (target === 'cache') return t('Choose the cache folder')
-  return t('Choose a photo folder')
-}
-
-function WizardFooter({ children }: { children: React.ReactNode }) {
+function Summary({
+  config,
+  network,
+  networkName,
+  subnet,
+  version,
+  sizeBytes,
+  onEdit,
+}: {
+  config: Config
+  network: NetworkDraft
+  networkName: string
+  subnet: string | null
+  version: string
+  sizeBytes: number
+  onEdit: (step: Step) => void
+}) {
+  const { t } = useTranslation()
+  const folderRows: [string, string][] = [
+    [t('Data'), config.folders.data],
+    [t('Cache'), config.folders.cache],
+    ...config.folders.photos.map((folder): [string, string] => [t('Backup'), folder.host]),
+  ]
+  const ports = { http: network.httpPort, https: network.httpsPort }
+  let line: string
+  let sub: string
+  if (network.mode === 'nas') {
+    line = t("Shares the NAS's address")
+    sub = t("NAS {a} maps to the website's {b}, NAS {c} maps to HTTPS's {d}", {
+      a: network.nasHttpPort ?? '',
+      b: network.httpPort,
+      c: network.nasHttpsPort ?? '',
+      d: network.httpsPort,
+    })
+  } else {
+    line = network.fixed
+      ? t('Its own address, fixed at {address}', { address: network.ip.trim() })
+      : t('Its own address, from the router (DHCP)')
+    sub = subnet
+      ? t('On {network}, {subnet}; ports: website {http}, HTTPS {https}, changed on the website', {
+          network: networkName,
+          subnet,
+          ...ports,
+        })
+      : t('On {network}; ports: website {http}, HTTPS {https}, changed on the website', {
+          network: networkName,
+          ...ports,
+        })
+  }
   return (
-    <div
-      className={cn(
-        'flex justify-end gap-2.5 border-t border-border px-5 py-3.5 md:px-6',
-        // Phones: the step's main button stays at the bottom, within reach of a thumb.
-        'max-md:sticky max-md:bottom-0 max-md:rounded-b-2xl max-md:bg-card',
-      )}
-    >
-      {children}
-    </div>
+    <Card className="flex flex-col divide-y divide-border">
+      <SummaryRow term={t('Version')}>
+        <span className="font-semibold">{t('Vault for iCloud {version}', { version })}</span>
+        <span className="text-cap text-muted-foreground">
+          {t(
+            "Downloaded from GitHub's package registry at the install, about {size}; the NAS needs internet access.",
+            { size: formatBytes(sizeBytes) },
+          )}
+        </span>
+      </SummaryRow>
+      <SummaryRow term={t('Network')} onEdit={() => onEdit(1)} editLabel={t('Edit the network')}>
+        <span>{line}</span>
+        <span className="text-cap text-muted-foreground">{sub}</span>
+      </SummaryRow>
+      <SummaryRow term={t('Folders')} onEdit={() => onEdit(0)} editLabel={t('Edit the folders')}>
+        <dl className="m-0 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-0.5">
+          {folderRows.map(([name, path], index) => (
+            <div
+              // Rows are positional.
+              key={index}
+              className="contents"
+            >
+              <dt className="text-cap leading-[22px] text-muted-foreground">{name}</dt>
+              <dd className="m-0 font-mono text-[13.5px] [overflow-wrap:anywhere]">{path}</dd>
+            </div>
+          ))}
+        </dl>
+      </SummaryRow>
+      {config.folders.certificates ? (
+        <SummaryRow
+          term={t('HTTPS certificate folder')}
+          onEdit={() => onEdit(0)}
+          editLabel={t('Edit the HTTPS certificate folder')}
+        >
+          <span className="flex flex-wrap items-center gap-2">
+            <span className="font-mono text-[13.5px] [overflow-wrap:anywhere]">
+              {config.folders.certificates}
+            </span>
+            <Badge>{t('Read-only')}</Badge>
+          </span>
+          <span className="text-cap text-muted-foreground">
+            {t('Inside Vault for iCloud it is /certs; HTTPS is turned on on the website')}
+          </span>
+        </SummaryRow>
+      ) : null}
+      {config.folders.extra.length ? (
+        <SummaryRow
+          term={t('Other folders')}
+          onEdit={() => onEdit(0)}
+          editLabel={t('Edit the other folders')}
+        >
+          {config.folders.extra.map((folder, index) => (
+            <span
+              // Rows are positional.
+              key={index}
+              className="flex flex-wrap items-center gap-2"
+            >
+              <span className="font-mono text-[13.5px] [overflow-wrap:anywhere]">
+                {folder.host} → {folder.container}
+              </span>
+              {folder.readOnly ? <Badge>{t('Read-only')}</Badge> : null}
+            </span>
+          ))}
+        </SummaryRow>
+      ) : null}
+      <SummaryRow term={t('Run as')} onEdit={() => onEdit(0)} editLabel={t('Edit the run-as user')}>
+        <span>{userLabel(t, config.user)}</span>
+        <span className="text-cap text-muted-foreground">
+          {t('Backed-up files belong to this NAS user')}
+        </span>
+      </SummaryRow>
+    </Card>
   )
 }
 
 function SummaryRow({
   term,
-  value,
-  sub,
-  change,
-  onChange,
+  children,
+  onEdit,
+  editLabel,
 }: {
   term: string
-  value: React.ReactNode
-  sub?: string
-  change?: string
-  onChange?: () => void
+  children: React.ReactNode
+  onEdit?: () => void
+  editLabel?: string
 }) {
   const { t } = useTranslation()
   return (
-    <div className="grid grid-cols-1 gap-x-4 gap-y-1 border-t border-border px-5 py-3.5 md:grid-cols-[minmax(110px,160px)_minmax(0,1fr)] md:px-6">
-      <dt className="text-sm text-muted-foreground">{term}</dt>
-      <dd className="flex min-w-0 items-baseline gap-4">
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="text-sm break-all">{value}</span>
-          {sub ? <span className="text-cap text-muted-foreground">{sub}</span> : null}
-        </span>
-        {change && onChange ? (
-          <button
-            type="button"
-            aria-label={change}
-            onClick={onChange}
-            className="flex-none text-sm text-primary underline underline-offset-[3px] max-md:min-h-11 max-md:min-w-11"
-          >
-            {t('Change')}
-          </button>
-        ) : null}
-      </dd>
+    <div className="flex flex-wrap items-start gap-x-5 gap-y-1.5 px-4 py-4 md:flex-nowrap md:px-5">
+      <span className="flex-[0_0_152px] text-sm font-semibold max-md:flex-[1_1_100%]">{term}</span>
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5 text-sm">{children}</span>
+      {onEdit ? (
+        <Button variant="ghost" size="sm" aria-label={editLabel} onClick={onEdit}>
+          {t('Edit')}
+        </Button>
+      ) : null}
     </div>
+  )
+}
+
+/** What happens after "Install and start". */
+function AfterInstall({ config, network }: { config: Config; network: NetworkDraft }) {
+  const { t } = useTranslation()
+  const dhcp = network.mode === 'own' && !network.fixed
+  return (
+    <Card as="section" aria-labelledby="after-install" className="flex flex-col gap-3 p-5">
+      <h2 id="after-install" className="text-md">
+        {t('After you press install')}
+      </h2>
+      <ul className="m-0 flex list-none flex-col gap-2.5 p-0 text-sm">
+        <li className="flex items-start gap-2.5">
+          <DownloadIcon size={16} className="mt-[3px] flex-none text-muted-foreground" />
+          <span>
+            {t(
+              'Downloads, creates and starts it, about {from} to {to} minutes. You can leave this page; the install goes on.',
+              { from: dhcp ? 3 : 2, to: dhcp ? 4 : 3 },
+            )}
+          </span>
+        </li>
+        <li className="flex items-start gap-2.5">
+          <KeyIcon size={16} className="mt-[3px] flex-none text-muted-foreground" />
+          <span>
+            {t(
+              "When it is done, this page shows the first-run setup code; enter it on the website's welcome page to create the first administrator.",
+            )}
+          </span>
+        </li>
+        {config.folders.certificates ? (
+          <li className="flex items-start gap-2.5">
+            <LockIcon size={16} className="mt-[3px] flex-none text-muted-foreground" />
+            <span>
+              {t(
+                'HTTPS is not on yet: once the administrator exists, turn it on under System › Network and HTTPS on the website and choose the certificate and key files from /certs.',
+              )}
+            </span>
+          </li>
+        ) : null}
+        <li className="flex items-start gap-2.5">
+          <ShieldIcon size={16} className="mt-[3px] flex-none text-muted-foreground" />
+          <span>
+            {t('Removing the container or this package later never deletes the folders above.')}
+          </span>
+        </li>
+      </ul>
+    </Card>
   )
 }

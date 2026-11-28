@@ -5,23 +5,38 @@ import { UpdatesCard } from './updates-card'
 
 import { ApiError } from '@/api/client'
 import { endpoints } from '@/api/endpoints'
-import type { Config, Container, Job, LogLine, Stats } from '@/api/types'
+import type { Address, Config, Container, Job, LogLine, Stats } from '@/api/types'
+import { navigate } from '@/app/route'
 import { usePage } from '@/app/state'
-import { CopyIcon, ExternalLinkIcon, PlayIcon, RetryIcon } from '@/components/icons/icons'
+import {
+  AlertCircleIcon,
+  ChevronRightIcon,
+  CopyIcon,
+  ExternalLinkIcon,
+  PlayIcon,
+  RetryIcon,
+  StopIcon,
+} from '@/components/icons/icons'
 import { LogView } from '@/components/shell/log-view'
 import { Main } from '@/components/shell/header'
 import { Alert } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
+import { ConfirmDialog } from '@/components/ui/dialog'
+import { MsgText } from '@/components/ui/msg-text'
 import { Pill } from '@/components/ui/status'
 import { toast } from '@/components/ui/toast'
+import { userLabel } from '@/features/config/checks'
+import { AddressText } from '@/features/network/address'
+import { productName } from '@/i18n'
 import { busyLabel, containerStatusLabel, containerStatusTone, jobActivity } from '@/i18n/labels'
 import { copyText } from '@/lib/clipboard'
-import { formatBytes, formatDuration, formatWhen } from '@/lib/format'
+import { formatBytes, formatDay, formatDuration, formatTime } from '@/lib/format'
 import { useDocumentVisible, useNow } from '@/lib/hooks'
-import { serviceUrl } from '@/lib/port'
+import { addressText, downtime, websiteAddress } from '@/lib/network'
 
-/** The page once the container exists: status, setup code, updates, settings and the latest log. */
+/** The page once the container exists: where the website is, the setup code, updates, the settings and the latest log. */
 export function StatusPage() {
   const { t } = useTranslation()
   const { service } = usePage()
@@ -32,14 +47,16 @@ export function StatusPage() {
   return (
     <Main>
       {job && !busyLabel(t, job.kind) ? <JobBanner job={job} /> : null}
-      <StatusCard container={container} config={config} job={job} />
+      <StatusCard container={container} config={config} address={service.address} job={job} />
       {service.setupCode ? <SetupCode code={service.setupCode} /> : null}
       <UpdatesCard />
-      <div className="flex flex-wrap items-start gap-5">
-        <SettingsSummary config={config} />
-        <RecentLog />
-      </div>
-      <About />
+      <CurrentSettings config={config} address={service.address} />
+      <RecentLog />
+      <p className="max-w-[760px] text-cap text-muted-foreground">
+        {t(
+          'This page only installs and manages Vault for iCloud; albums, iCloud accounts and users are set on its own website. Removing this package never deletes the service or its data.',
+        )}
+      </p>
     </Main>
   )
 }
@@ -76,13 +93,37 @@ function useStats(running: boolean): Stats | null {
   return running ? stats : null
 }
 
+/** What kind of address the website has, in one sentence. */
+function addressSentence(
+  t: ReturnType<typeof useTranslation>['t'],
+  config: Config,
+  address: Address | null,
+) {
+  const n = config.network
+  if (n.mode === 'nas') return t("Shares the NAS's address; the port tells them apart.")
+  if (n.ip) {
+    return address?.network?.nasAddress
+      ? t("Its own fixed address, apart from the NAS's {address}.", {
+          address: address.network.nasAddress,
+        })
+      : t('Its own fixed address.')
+  }
+  return address?.since
+    ? t('Its own address, given by the router (DHCP). It has been this one since {date}.', {
+        date: formatDay(address.since),
+      })
+    : t('Its own address, given by the router (DHCP).')
+}
+
 function StatusCard({
   container,
   config,
+  address,
   job,
 }: {
   container: Container
   config: Config
+  address: Address | null
   job: Job | null
 }) {
   const { t } = useTranslation()
@@ -93,117 +134,221 @@ function StatusCard({
     container.status === 'starting' ||
     container.status === 'unhealthy'
   const stats = useStats(up)
-  const [starting, setStarting] = useState(false)
+  const [pending, setPending] = useState<'start' | 'stop' | 'restart' | null>(null)
+  const [confirmStop, setConfirmStop] = useState(false)
+  const [error, setError] = useState<ApiError | null>(null)
   const busy = job ? busyLabel(t, job.kind) : null
-  const url = serviceUrl(config.port)
+  const stopped = container.status === 'stopped' || container.status === 'exited'
+  const site = websiteAddress(
+    config.network,
+    address,
+    window.location.hostname,
+    address?.network ?? null,
+  )
+  const url = addressText(site)
 
-  const start = async (kind: 'start' | 'restart') => {
-    setStarting(true)
+  const run = async (kind: 'start' | 'stop' | 'restart') => {
+    setPending(kind)
+    setError(null)
     try {
-      const started = await (kind === 'start' ? endpoints.start() : endpoints.restart())
+      const call = { start: endpoints.start, stop: endpoints.stop, restart: endpoints.restart }[
+        kind
+      ]
+      const started = await call()
       follow(started.jobId)
       await refresh()
-    } catch (error) {
-      if (!(error instanceof ApiError)) throw error
+    } catch (caught) {
+      if (!(caught instanceof ApiError)) throw caught
+      setError(caught)
     } finally {
-      setStarting(false)
+      setPending(null)
+      setConfirmStop(false)
     }
   }
+  const disabled = pending !== null || !!job
 
-  const stopped = container.status === 'stopped' || container.status === 'exited'
-  const since = stopped ? container.finishedAt : container.startedAt
-  const facts: [string, string, boolean?][] = [
-    [
-      stopped ? t('Stopped') : t('Running for'),
-      since
-        ? stopped
-          ? formatWhen(since)
-          : formatDuration((now - Date.parse(since)) / 1000)
-        : '—',
-    ],
-    [t('CPU'), stats?.cpuPercent != null ? `${Math.round(stats.cpuPercent)}%` : '—'],
-    [t('Memory'), stats?.memoryBytes != null ? formatBytes(stats.memoryBytes) : '—'],
-    [t('Address'), url, true],
-  ]
+  let upLine: string | null = null
+  if (up && container.startedAt) {
+    const parts = {
+      duration: formatDuration((now - Date.parse(container.startedAt)) / 1000),
+      cpu: stats?.cpuPercent != null ? Math.round(stats.cpuPercent) : '—',
+      memory: stats?.memoryBytes != null ? formatBytes(stats.memoryBytes) : '—',
+    }
+    upLine = t('Up for {duration}, CPU {cpu}%, memory {memory}', parts)
+  }
 
   return (
-    <Card
-      as="section"
-      aria-labelledby="status-title"
-      className="flex flex-wrap items-center gap-x-8 gap-y-5 px-5 py-5 md:px-7 md:py-6"
-    >
-      <div className="flex min-w-0 flex-[1_1_420px] flex-col gap-3.5">
-        <div className="flex flex-wrap items-center gap-x-3.5 gap-y-2.5">
-          {busy ? (
-            <Pill tone="sync" size="lg">
-              {busy}
-            </Pill>
-          ) : (
-            <Pill tone={containerStatusTone[container.status]} size="lg">
-              {containerStatusLabel(t, container.status)}
-            </Pill>
-          )}
-          <h1 id="status-title" className="text-xl tabular-nums">
-            {t('Vault for iCloud {version}', { version: container.version })}
-          </h1>
-        </div>
-        <dl className="grid grid-cols-3 gap-x-5 gap-y-3 sm:grid-cols-[repeat(3,minmax(90px,1fr))_minmax(max-content,1.4fr)]">
-          {facts.map(([label, value, mono]) => (
-            <div key={label} className={mono ? 'col-span-3 min-w-0 sm:col-span-1' : 'min-w-0'}>
-              <dt className="text-cap text-muted-foreground">{label}</dt>
-              <dd
-                className={
-                  mono
-                    ? 'mono text-sm font-semibold break-all sm:break-normal'
-                    : 'text-sm font-semibold tabular-nums'
+    <Card as="section" aria-labelledby="status-title" className="flex flex-col">
+      <div className="flex flex-wrap items-center gap-x-3.5 gap-y-2 px-4 pt-4 pb-3 md:px-5">
+        {busy ? (
+          <Pill tone="sync">{busy}</Pill>
+        ) : (
+          <Pill tone={containerStatusTone[container.status]}>
+            {containerStatusLabel(t, container.status)}
+          </Pill>
+        )}
+        <h1 id="status-title" className="text-md tabular-nums">
+          {t('Vault for iCloud {version}', { version: container.version })}
+        </h1>
+        {upLine ? (
+          <p className="ml-auto text-cap text-muted-foreground max-md:basis-full">{upLine}</p>
+        ) : null}
+      </div>
+      <div className="flex flex-wrap items-center gap-x-8 gap-y-4 border-t border-border px-4 py-5 md:px-5 md:py-6">
+        <div className="flex min-w-0 flex-[1_1_420px] flex-col gap-1.5">
+          <p className="text-cap text-muted-foreground">
+            {stopped ? t('Once started, the website is here') : t('The website is here')}
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <AddressText address={site} tone={stopped ? 'off' : undefined} />
+            {url ? (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label={t('Copy the address')}
+                onClick={() =>
+                  void copyText(url).then((ok) => {
+                    if (ok) toast({ title: t('Address copied') })
+                  })
                 }
               >
-                {value}
-              </dd>
-            </div>
-          ))}
-        </dl>
+                <CopyIcon size={16} />
+              </Button>
+            ) : null}
+          </div>
+          <p className="text-cap text-muted-foreground">{addressSentence(t, config, address)}</p>
+        </div>
+        {stopped ? (
+          <Button variant="primary" size="lg" disabled={disabled} onClick={() => void run('start')}>
+            <PlayIcon />
+            {t('Start')}
+          </Button>
+        ) : url ? (
+          <Button asChild variant="primary" size="lg">
+            <a href={url} target="_blank" rel="noopener noreferrer">
+              {t('Open Vault for iCloud')}
+              <ExternalLinkIcon />
+            </a>
+          </Button>
+        ) : null}
       </div>
-      {stopped ? (
-        <Button
-          variant="primary"
-          size="lg"
-          disabled={starting || !!busy}
-          onClick={() => void start('start')}
-        >
-          <PlayIcon />
-          {t('Start')}
-        </Button>
-      ) : (
-        <Button asChild variant="primary" size="lg">
-          <a href={url} target="_blank" rel="noopener noreferrer">
-            {t('Open Vault for iCloud')}
-            <ExternalLinkIcon />
-          </a>
-        </Button>
-      )}
-      <StatusNote
+      <StatusAlerts
         container={container}
-        onRestart={() => void start('restart')}
-        pending={starting || !!busy}
+        config={config}
+        address={address}
+        onRestart={() => void run('restart')}
+        pending={disabled}
+      />
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-2 border-t border-border px-3 py-2.5 md:px-4">
+        {stopped ? null : (
+          <>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={disabled}
+              onClick={() => void run('restart')}
+            >
+              <RetryIcon size={16} />
+              {t('Restart')}
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={disabled}
+              onClick={() => setConfirmStop(true)}
+            >
+              <StopIcon size={16} />
+              {t('Stop')}
+            </Button>
+          </>
+        )}
+        <p className="ml-auto min-w-0 flex-[1_1_320px] text-cap text-muted-foreground md:text-right">
+          {t(
+            'A restart interrupts it for about {duration}; once stopped, the website and syncs stay stopped until you press “Start”.',
+            { duration: downtime(t, config.network, 'restart') },
+          )}
+        </p>
+      </div>
+      {error ? (
+        <p role="alert" className="border-t border-border px-4 py-2.5 text-cap text-st-err md:px-5">
+          <MsgText msg={error.msg} />
+        </p>
+      ) : null}
+      <ConfirmDialog
+        open={confirmStop}
+        onOpenChange={setConfirmStop}
+        title={t('Stop Vault for iCloud?')}
+        description={t(
+          'The website and syncs stop until you press “Start”. Nobody can see their photos meanwhile.',
+        )}
+        confirmLabel={t('Stop')}
+        tone="primary"
+        pending={pending === 'stop'}
+        onConfirm={() => void run('stop')}
       />
     </Card>
   )
 }
 
-/** A line under the status when something is off. */
-function StatusNote({
+/** What is off, inside the card: a router that changed the address, a container that does not answer. */
+function StatusAlerts({
   container,
+  config,
+  address,
   onRestart,
   pending,
 }: {
   container: Container
+  config: Config
+  address: Address | null
   onRestart: () => void
   pending: boolean
 }) {
   const { t } = useTranslation()
+  const { refresh } = usePage()
+  const alerts: React.ReactNode[] = []
+  if (address?.moved && address.ip) {
+    alerts.push(
+      <Alert key="moved" tone="warn" icon={<AlertCircleIcon />} className="flex-wrap">
+        <div className="flex min-w-0 flex-[1_1_380px] flex-col gap-1">
+          <p className="font-semibold">{t('The router changed the address')}</p>
+          <p className="text-sm">
+            {t(
+              'It was {old}; since {time} it is {new}. Bookmarks your family saved need the new address. To keep it from changing, use a fixed address, or reserve the address in your router for {mac}.',
+              {
+                old: address.moved.from,
+                time: formatTime(address.moved.at),
+                new: address.ip,
+                mac: config.network.mac,
+              },
+            )}
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2 self-center">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => navigate({ name: 'settings', open: 'network' })}
+          >
+            {t('Use a fixed address')}
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              void endpoints.addressSeen().then(refresh, (error: unknown) => {
+                if (!(error instanceof ApiError)) throw error
+              })
+            }}
+          >
+            {t('Got it')}
+          </Button>
+        </div>
+      </Alert>,
+    )
+  }
   let text: string | null = null
-  let tone: 'err' | 'warn' | 'sync' | 'neutral' = 'neutral'
+  let tone: 'err' | 'warn' | 'sync' = 'err'
   let restart = false
   switch (container.status) {
     case 'starting':
@@ -214,53 +359,50 @@ function StatusNote({
       break
     case 'unhealthy':
       text = t(
-        "The container runs, but Vault for iCloud doesn't answer its health check. Restart it, or look at the log in Settings.",
+        "Vault for iCloud doesn't answer its health check. Restart it first; if it stays the same, look at the log.",
       )
-      tone = 'err'
       restart = true
       break
     case 'restarting':
       text = t(
-        'Vault for iCloud keeps stopping, and Docker has started it again {count} times. The log in Settings shows why.',
-        {
-          count: container.restartCount,
-        },
+        'Vault for iCloud keeps stopping, and Docker has started it again {count} times. The log shows why.',
+        { count: container.restartCount },
       )
       tone = 'warn'
       break
     case 'exited':
       text = t(
-        'It stopped by itself with exit code {code}. The log in Settings shows why; then start it again.',
+        'It stopped by itself with exit code {code}. The log shows why; then start it again.',
         {
           code: container.exitCode ?? 1,
         },
       )
-      tone = 'err'
       break
-    case 'stopped':
-      text = t('The website and syncs are stopped until you start it again.')
+    default:
       break
-    case 'running':
-      return null
   }
-  return (
-    <Alert tone={tone} className="w-full flex-wrap items-center">
-      <p className="min-w-0 flex-[1_1_320px]">{text}</p>
-      <div className="flex flex-wrap gap-2">
-        {restart ? (
-          <Button variant="secondary" size="sm" disabled={pending} onClick={onRestart}>
-            <RetryIcon />
-            {t('Restart')}
-          </Button>
-        ) : null}
-        {container.status !== 'starting' && container.status !== 'stopped' ? (
-          <Button asChild variant="secondary" size="sm">
-            <a href="#/settings">{t('Open the log')}</a>
-          </Button>
-        ) : null}
-      </div>
-    </Alert>
-  )
+  if (text) {
+    alerts.push(
+      <Alert key="status" tone={tone} className="flex-wrap items-center">
+        <p className="min-w-0 flex-[1_1_320px]">{text}</p>
+        <div className="flex flex-wrap gap-2">
+          {restart ? (
+            <Button variant="secondary" size="sm" disabled={pending} onClick={onRestart}>
+              <RetryIcon />
+              {t('Restart')}
+            </Button>
+          ) : null}
+          {container.status !== 'starting' ? (
+            <Button asChild variant="secondary" size="sm">
+              <a href="#/log">{t('Open the log')}</a>
+            </Button>
+          ) : null}
+        </div>
+      </Alert>,
+    )
+  }
+  if (alerts.length === 0) return null
+  return <div className="flex flex-col gap-3 px-4 pb-4 md:px-5">{alerts}</div>
 }
 
 function SetupCode({ code }: { code: string }) {
@@ -268,7 +410,7 @@ function SetupCode({ code }: { code: string }) {
   return (
     <section
       aria-labelledby="setup-title"
-      className="flex flex-wrap items-center gap-x-6 gap-y-4 rounded-2xl bg-primary-soft px-5 py-5 text-primary-soft-foreground md:px-7"
+      className="flex flex-wrap items-center gap-x-6 gap-y-4 rounded-2xl bg-primary-soft px-5 py-5 text-primary-soft-foreground md:px-6"
     >
       <div className="flex min-w-0 flex-[1_1_360px] flex-col gap-1">
         <h2 id="setup-title" className="text-md">
@@ -276,7 +418,7 @@ function SetupCode({ code }: { code: string }) {
         </h2>
         <p className="text-sm">
           {t(
-            'Enter this setup code on the welcome page of Vault for iCloud to create the first administrator. That person becomes the super administrator and can see the photos of every iCloud account.',
+            'Open the website and enter this setup code on its welcome page to create the first administrator. That person becomes the super administrator and can see the photos of every iCloud account.',
           )}
         </p>
       </div>
@@ -301,43 +443,128 @@ function SetupCode({ code }: { code: string }) {
   )
 }
 
-function SettingsSummary({ config }: { config: Config }) {
+/** The settings in effect, in full (paths are never cut). */
+function CurrentSettings({ config, address }: { config: Config; address: Address | null }) {
   const { t } = useTranslation()
+  const n = config.network
+  const networkName = address?.network?.name ?? n.iface
   return (
-    <Card
-      as="section"
-      aria-labelledby="summary-title"
-      className="flex min-w-0 flex-[1_1_420px] flex-col gap-3 px-5 py-[18px] md:px-6"
-    >
-      <div className="flex items-center">
-        <h2 id="summary-title" className="flex-1 text-md">
-          {t('Settings')}
+    <section aria-labelledby="current-title" className="flex flex-col gap-3">
+      <div className="flex items-center gap-2 px-1">
+        <h2 id="current-title" className="flex-1 text-lg">
+          {t('Current settings')}
         </h2>
         <Button asChild variant="ghost" size="sm">
-          <a href="#/settings" aria-label={t('Change the settings')}>
-            {t('Change')}
+          <a href="#/settings">
+            {t('Change the settings')}
+            <ChevronRightIcon size={16} />
           </a>
         </Button>
       </div>
-      <dl className="grid grid-cols-[minmax(96px,max-content)_minmax(0,1fr)] gap-x-4 gap-y-2.5 text-sm">
-        <dt className="text-muted-foreground">{t('Data')}</dt>
-        <dd className="mono break-all">{config.folders.data}</dd>
-        <dt className="text-muted-foreground">{t('Cache')}</dt>
-        <dd className="mono break-all">{config.folders.cache}</dd>
-        <dt className="text-muted-foreground">{t('Photo folders')}</dt>
-        <dd className="flex min-w-0 flex-col">
-          {config.folders.photos.map((folder) => (
-            <span key={folder.container} className="mono break-all">
-              {folder.host}
-            </span>
-          ))}
-        </dd>
-        <dt className="text-muted-foreground">{t('Port')}</dt>
-        <dd className="tabular-nums">{config.port}</dd>
-        <dt className="text-muted-foreground">{t('Runs as')}</dt>
-        <dd>{t('{name} (UID {uid})', { name: config.user.name, uid: config.user.uid })}</dd>
-      </dl>
-    </Card>
+      <Card className="flex flex-col divide-y divide-border">
+        <SettingsRow term={t('Network')}>
+          {n.mode === 'nas' ? (
+            <>
+              <span>{t("Use the NAS's address")}</span>
+              <span className="text-cap text-muted-foreground">
+                {t("NAS {a} maps to the website's {b}, NAS {c} maps to HTTPS's {d}", {
+                  a: n.nasHttpPort ?? n.httpPort,
+                  b: n.httpPort,
+                  c: n.nasHttpsPort ?? n.httpsPort,
+                  d: n.httpsPort,
+                })}
+              </span>
+            </>
+          ) : (
+            <>
+              <span>
+                {n.ip
+                  ? t('Its own address, fixed at {address}', { address: n.ip })
+                  : t('Its own address, from the router (DHCP)')}
+              </span>
+              <span className="text-cap text-muted-foreground">
+                {t('On {network}; ports: website {http}, HTTPS {https}, changed on the website', {
+                  network: networkName,
+                  http: n.httpPort,
+                  https: n.httpsPort,
+                })}
+              </span>
+            </>
+          )}
+        </SettingsRow>
+        <SettingsRow term={t('Folders')}>
+          <dl className="m-0 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-0.5">
+            <dt className="text-cap leading-[22px] text-muted-foreground">{t('Data')}</dt>
+            <dd className="m-0 font-mono text-[13.5px] [overflow-wrap:anywhere]">
+              {config.folders.data}
+            </dd>
+            <dt className="text-cap leading-[22px] text-muted-foreground">{t('Cache')}</dt>
+            <dd className="m-0 font-mono text-[13.5px] [overflow-wrap:anywhere]">
+              {config.folders.cache}
+            </dd>
+            {config.folders.photos.map((folder) => (
+              <div key={folder.container} className="contents">
+                <dt className="text-cap leading-[22px] text-muted-foreground">{t('Backup')}</dt>
+                <dd className="m-0 font-mono text-[13.5px] [overflow-wrap:anywhere]">
+                  {folder.host}
+                </dd>
+              </div>
+            ))}
+            {config.folders.certificates ? (
+              <>
+                <dt className="text-cap leading-[22px] text-muted-foreground">
+                  {t('Certificates')}
+                </dt>
+                <dd className="m-0 flex flex-wrap items-center gap-2">
+                  <span className="font-mono text-[13.5px] [overflow-wrap:anywhere]">
+                    {config.folders.certificates} → /certs
+                  </span>
+                  <Badge>{t('Read-only')}</Badge>
+                </dd>
+              </>
+            ) : null}
+            {config.folders.extra.map((folder, index) => (
+              <div
+                // Rows are positional.
+                key={index}
+                className="contents"
+              >
+                <dt className="text-cap leading-[22px] text-muted-foreground">{t('Other')}</dt>
+                <dd className="m-0 flex flex-wrap items-center gap-2">
+                  <span className="font-mono text-[13.5px] [overflow-wrap:anywhere]">
+                    {folder.host} → {folder.container}
+                  </span>
+                  {folder.readOnly ? <Badge>{t('Read-only')}</Badge> : null}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </SettingsRow>
+        <SettingsRow term="HTTPS">
+          <span>{t("HTTPS's state is shown on the website")}</span>
+          <span className="text-cap text-muted-foreground">
+            {t('Set under System › Network and HTTPS on the {product} website', {
+              product: productName,
+            })}
+          </span>
+        </SettingsRow>
+        <SettingsRow term={t('Run as')}>
+          <span>{userLabel(t, config.user)}</span>
+          <span className="text-cap text-muted-foreground">
+            {t('Backed-up files belong to this NAS user')}
+          </span>
+        </SettingsRow>
+      </Card>
+    </section>
+  )
+}
+
+function SettingsRow({ term, children }: { term: string; children: React.ReactNode }) {
+  return (
+    <div className="flex flex-wrap items-start gap-x-5 gap-y-1 px-4 py-4 md:flex-nowrap md:px-5">
+      <span className="flex-[0_0_152px] text-sm font-semibold max-md:flex-[1_1_100%]">{term}</span>
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5 text-sm">{children}</span>
+    </div>
   )
 }
 
@@ -363,17 +590,16 @@ function RecentLog() {
     }
   }, [visible])
   return (
-    <Card
-      as="section"
-      aria-labelledby="recent-title"
-      className="flex min-w-0 flex-[1_1_420px] flex-col gap-3 px-5 py-[18px] md:px-6"
-    >
-      <div className="flex items-center">
-        <h2 id="recent-title" className="flex-1 text-md">
+    <section aria-labelledby="recent-title" className="flex flex-col gap-3">
+      <div className="flex items-center gap-2 px-1">
+        <h2 id="recent-title" className="flex-1 text-lg">
           {t('Recent log')}
         </h2>
         <Button asChild variant="ghost" size="sm">
-          <a href="#/settings">{t('Full log')}</a>
+          <a href="#/log">
+            {t('Full log')}
+            <ChevronRightIcon size={16} />
+          </a>
         </Button>
       </div>
       <LogView
@@ -383,39 +609,6 @@ function RecentLog() {
           .map((line) => ({ time: line.time, text: line.text, level: line.level }))}
         empty={lines === null ? t('Loading…') : undefined}
       />
-    </Card>
-  )
-}
-
-function About() {
-  const { t } = useTranslation()
-  const { session } = usePage()
-  return (
-    <footer
-      aria-labelledby="about-title"
-      className="flex flex-col gap-1.5 text-cap text-muted-foreground"
-    >
-      <h2 id="about-title" className="font-semibold text-foreground">
-        {t('About this package')}
-      </h2>
-      <p>
-        {t(
-          'Vault for iCloud for QNAP {version}. This page only manages the container; albums, iCloud accounts and users are on the Vault for iCloud website.',
-          {
-            version: session.manager.version,
-          },
-        )}
-      </p>
-      <p>
-        {t(
-          "The container runs on QTS's own Docker (system-docker), not on Container Station's, so Container Station's list does not show it. Manage it here.",
-        )}
-      </p>
-      <p>
-        {t(
-          'Removing this package does not remove the container or the data. To stop the service, press “Stop” in Settings.',
-        )}
-      </p>
-    </footer>
+    </section>
   )
 }

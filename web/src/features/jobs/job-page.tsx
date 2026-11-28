@@ -29,9 +29,10 @@ import { Dot } from '@/components/ui/status'
 import { toast } from '@/components/ui/toast'
 import { failureAdvice, failureReason, jobDoneTitle, jobRunningTitle } from '@/i18n/labels'
 import { downloadText } from '@/lib/clipboard'
-import { formatBytes, formatClock, formatDuration, formatTime, joinSentences } from '@/lib/format'
+import { AddressText } from '@/features/network/address'
+import { formatClock, formatDuration, formatTime, joinSentences } from '@/lib/format'
 import { useNow } from '@/lib/hooks'
-import { serviceUrl } from '@/lib/port'
+import { addressText, downtime, websiteAddress, type WebsiteAddress } from '@/lib/network'
 
 /** A job's page: its steps, its log and how it ended. */
 export function JobPage({ id }: { id: string }) {
@@ -167,33 +168,56 @@ function ContainerJob({
   const { service } = usePage()
   const final = isFinal(job.status)
   const { retry, pending, error } = useRetry(job)
-  const port = service.config?.port ?? null
+  const site = service.config
+    ? websiteAddress(
+        service.config.network,
+        service.address,
+        window.location.hostname,
+        service.address?.network ?? null,
+      )
+    : null
   const running = job.steps.find((step) => step.status === 'running')
-  const title = final ? jobDoneTitle(t, job) : jobRunningTitle(t, job)
+  const title = final
+    ? jobDoneTitle(t, job)
+    : jobRunningTitle(t, job, service.image?.version ?? job.to ?? '')
 
   let note: string | null = null
   if (!final) {
-    if (job.status === 'waiting')
-      note = t('Vault for iCloud is pausing its syncs and backing up its database.')
-    else if (job.kind === 'upgrade')
+    if (job.status === 'waiting') {
+      note =
+        job.kind === 'ports'
+          ? t('Vault for iCloud is pausing its syncs before its ports change.')
+          : t('Vault for iCloud is pausing its syncs and backing up its database.')
+    } else if (job.kind === 'upgrade') {
       note =
         running?.key === 'download'
           ? t(
               'Vault for iCloud keeps running while the new version downloads. You can leave this page; the upgrade goes on.',
             )
           : t(
-              'The service is unavailable for now, for about a minute more. You can leave this page; the upgrade goes on.',
+              'The website is unavailable for now, for about {duration} in all. You can leave this page; the upgrade goes on.',
+              { duration: downtime(t, service.config?.network ?? null, 'upgrade') },
             )
-    else if (job.kind === 'install')
+    } else if (job.kind === 'install') {
       note = t(
-        'The first download is about {size} and can take a few minutes. You can leave this page; the install goes on.',
+        "You can leave this page; the install goes on. When it is done, the website's address and the setup code show here.",
+      )
+    } else if (job.kind === 'apply' || job.kind === 'ports') {
+      note = t(
+        'The website is unavailable for about {duration}. You can leave this page; it goes on.',
         {
-          size: formatBytes(service.image?.sizeBytes ?? 210_000_000),
+          duration: downtime(t, service.config?.network ?? null, 'apply'),
         },
       )
-    else if (job.kind === 'apply') note = t('The service is interrupted for about 30 seconds.')
+    }
   }
 
+  const source =
+    job.kind === 'install'
+      ? t('Install Vault for iCloud')
+      : job.kind === 'apply'
+        ? t('Settings')
+        : null
   const canRetry = job.origin === 'page' && job.kind === 'upgrade'
   return (
     <Main>
@@ -203,8 +227,20 @@ function ContainerJob({
           <p className="text-cap text-muted-foreground">
             {t('Asked for on the Vault for iCloud website')}
           </p>
+        ) : source ? (
+          <p className="text-cap text-muted-foreground">{source}</p>
         ) : null}
         <h1 className="text-xl tabular-nums">{title}</h1>
+        {job.kind === 'ports' && job.ports && !final ? (
+          <p className="text-sm">
+            {t('Website {fromHttp} → {http}, HTTPS {fromHttps} → {https}', {
+              fromHttp: job.ports.from.httpPort,
+              http: job.ports.to.httpPort,
+              fromHttps: job.ports.from.httpsPort,
+              https: job.ports.to.httpsPort,
+            })}
+          </p>
+        ) : null}
         {note ? (
           <p className="flex items-center gap-2.5 text-sm" role="status">
             <Dot className="bg-primary" aria-hidden="true" />
@@ -217,7 +253,7 @@ function ContainerJob({
       {final ? (
         <Outcome
           job={job}
-          port={port}
+          site={site}
           onRetry={canRetry ? () => void retry() : null}
           retrying={pending}
           onSaveLog={() => saveLog(t, job, log)}
@@ -271,31 +307,72 @@ function ContainerJob({
 
 function Outcome({
   job,
-  port,
+  site,
   onRetry,
   retrying,
   onSaveLog,
 }: {
   job: Job
-  port: number | null
+  site: WebsiteAddress | null
   onRetry: (() => void) | null
   retrying: boolean
   onSaveLog: () => void
 }) {
   const { t } = useTranslation()
-  const url = port ? serviceUrl(port) : null
+  const url = site ? addressText(site) : null
   if (job.status === 'succeeded') {
+    if ((job.kind === 'apply' || job.kind === 'ports') && site) {
+      const moved = job.result?.changed?.some(
+        (change) => change === 'network' || change === 'ports',
+      )
+      return (
+        <Card
+          as="section"
+          aria-labelledby="done-title"
+          className="flex flex-wrap items-center gap-x-8 gap-y-4 p-5"
+        >
+          <div className="flex min-w-0 flex-[1_1_420px] flex-col gap-1.5" role="status">
+            <h2 id="done-title" className="text-cap text-muted-foreground">
+              {t('The website is here now')}
+            </h2>
+            <AddressText address={site} />
+            <p className="text-sm">
+              {joinSentences([
+                job.result?.restartedAt
+                  ? t('The website was back at {time}, {duration} after it stopped.', {
+                      time: formatTime(job.result.restartedAt),
+                      duration: formatDuration(job.result.downtimeSeconds ?? 0),
+                    })
+                  : null,
+                moved
+                  ? t('The previous address no longer opens; tell your family the new one.')
+                  : null,
+              ])}
+            </p>
+          </div>
+          {url ? (
+            <Button asChild variant="primary">
+              <a href={url} target="_blank" rel="noopener noreferrer">
+                {t('Open Vault for iCloud')}
+                <ExternalLinkIcon />
+              </a>
+            </Button>
+          ) : null}
+        </Card>
+      )
+    }
     let text: string | null = null
     if (job.kind === 'upgrade' && job.result?.restartedAt) {
-      text = t(
-        'The service was back at {time}, {duration} after it stopped. The old container is removed; the data is in the same folders.',
-        {
-          time: formatTime(job.result.restartedAt),
-          duration: formatDuration(job.result.downtimeSeconds ?? 0),
-        },
-      )
-    } else if (job.kind === 'apply' && url) {
-      text = t('Vault for iCloud is at {url}.', { url })
+      text = joinSentences([
+        t(
+          'The website was back at {time}, {duration} after it stopped. The old container is removed; the data is in the same folders.',
+          {
+            time: formatTime(job.result.restartedAt),
+            duration: formatDuration(job.result.downtimeSeconds ?? 0),
+          },
+        ),
+        t('The address did not change.'),
+      ])
     }
     return (
       <Alert tone="ok" role="status" icon={<CheckCircleIcon />} className="flex-wrap items-center">
@@ -303,7 +380,7 @@ function Outcome({
           <p className="font-semibold">{jobDoneTitle(t, job)}</p>
           {text ? <p className="text-sm">{text}</p> : null}
         </div>
-        {url && (job.kind === 'upgrade' || job.kind === 'apply' || job.kind === 'install') ? (
+        {url && (job.kind === 'upgrade' || job.kind === 'install') ? (
           <Button asChild variant="primary">
             <a href={url} target="_blank" rel="noopener noreferrer">
               {t('Open Vault for iCloud')}
@@ -317,7 +394,11 @@ function Outcome({
   if (job.status === 'cancelled') {
     return (
       <Alert tone="neutral" role="status">
-        <p>{t('Vault for iCloud cancelled its upgrade before anything changed.')}</p>
+        <p>
+          {job.kind === 'ports'
+            ? t('Vault for iCloud did not go on with the change of ports; nothing changed.')
+            : t('Vault for iCloud cancelled its upgrade before anything changed.')}
+        </p>
       </Alert>
     )
   }
@@ -329,24 +410,39 @@ function Outcome({
       version: failure?.previous ?? job.from ?? '',
     })
   } else if (rolledBack) {
-    headline = t("The new settings didn't work; the previous ones are back")
+    headline = t("The changes weren't applied; the previous settings are back")
+  } else if (failure?.reason === 'address_timeout') {
+    headline = t('The router gave no address')
   } else {
     headline = jobDoneTitle(t, job)
   }
   let after: string | null = null
   if (rolledBack && job.kind === 'upgrade') {
-    after = t('The service is running {version} again, and the data has not changed.', {
+    after = t('Vault for iCloud is running {version} again, and the data has not changed.', {
       version: failure?.previous ?? job.from ?? '',
     })
   } else if (rolledBack) {
-    after = t('The service is running with the previous settings again.')
+    after = t(
+      'Vault for iCloud runs with the previous settings again, and the data has not changed.',
+    )
   } else if (
     job.kind === 'upgrade' &&
     failure &&
     (failure.reason === 'download_failed' || failure.reason === 'disk_full')
   ) {
-    after = t('Nothing changed: the service kept running {version}.', { version: job.from ?? '' })
+    after = t('Nothing changed: Vault for iCloud kept running {version}.', {
+      version: job.from ?? '',
+    })
+  } else if (
+    job.kind === 'apply' &&
+    failure &&
+    ['address_in_use', 'network_missing'].includes(failure.reason)
+  ) {
+    after = t('Nothing changed: the container was not touched.')
   }
+  const network =
+    failure && ['address_in_use', 'address_timeout', 'network_missing'].includes(failure.reason)
+  const stillAt = (rolledBack || job.kind === 'apply') && url
   return (
     <Alert tone="err" role="alert" icon={<RetryIcon />} className="flex-wrap">
       <div className="flex min-w-0 flex-[1_1_420px] flex-col gap-1">
@@ -363,6 +459,9 @@ function Outcome({
             <MsgText msg={failure.detail} />
           </p>
         ) : null}
+        {stillAt ? (
+          <p className="text-sm font-semibold">{t('The website is still at {url}', { url })}</p>
+        ) : null}
       </div>
       <div className="flex flex-wrap gap-2 self-center">
         <Button variant="secondary" onClick={onSaveLog}>
@@ -373,9 +472,20 @@ function Outcome({
             {t('Try again')}
           </Button>
         ) : null}
+        {job.kind === 'apply' && network ? (
+          <Button asChild variant="primary">
+            <a href="#/settings/network">
+              {failure.reason === 'address_in_use'
+                ? t('Choose another address')
+                : failure.reason === 'address_timeout'
+                  ? t('Use a fixed address')
+                  : t('Change the network settings')}
+            </a>
+          </Button>
+        ) : null}
         {job.kind === 'install' ? (
           <Button asChild variant="primary">
-            <a href="#/">{t('Back to the settings')}</a>
+            <a href="#/">{t('Back to the install settings')}</a>
           </Button>
         ) : null}
       </div>

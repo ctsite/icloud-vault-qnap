@@ -3,9 +3,12 @@ import type {
   Config,
   FolderListing,
   FolderNotes,
+  IpCheck,
   Job,
   Logs,
+  Mapping,
   NasUser,
+  NetworkInterface,
   PortCheck,
   Service,
   Session,
@@ -48,4 +51,11 @@ export const endpoints = {
   checkPort: (port: number, signal?: AbortSignal) =>
     api.post<PortCheck>('/check/port', { port }, { signal }),
   users: (signal?: AbortSignal) => api.get<{ users: NasUser[] }>('/nas/users', { signal }),
+  networks: (signal?: AbortSignal) =>
+    api.get<{ networks: NetworkInterface[] }>('/networks', { signal }),
+  checkIp: (iface: string, ip: string, signal?: AbortSignal) =>
+    api.post<IpCheck>('/check/ip', { iface, ip }, { signal }),
+  mapping: (httpPort: number, httpsPort: number, signal?: AbortSignal) =>
+    api.get<Mapping>('/network/mapping', { query: { httpPort, httpsPort }, signal }),
+  addressSeen: () => api.post<Record<string, never>>('/service/address/seen'),
 }

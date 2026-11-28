@@ -6,6 +6,7 @@
 import type {
   Config,
   Container,
+  NetworkInterface,
   Failure,
   JobKind,
   JobPlan,
@@ -13,6 +14,7 @@ import type {
   LogLine,
   Msg,
   NasUser,
+  Ports,
   Updates,
 } from '@/api/types'
 
@@ -32,6 +34,7 @@ export interface Failures {
   upgrade?: Failure['reason']
   package?: Failure['reason']
   apply?: Failure['reason']
+  ports?: Failure['reason']
   start?: Failure['reason']
   stop?: Failure['reason']
   restart?: Failure['reason']
@@ -54,7 +57,11 @@ export interface ScriptStep {
   placeholder?: { key: string; label: Msg }
   detail?: Msg | null
   failedDetail?: Msg | null
-  progress?: { kind: 'bytes'; totalBytes: number } | { kind: 'health'; limit: number } | null
+  progress?:
+    | { kind: 'bytes'; totalBytes: number }
+    | { kind: 'health'; limit: number }
+    | { kind: 'address' }
+    | null
   /** The job waits for the service here (status "waiting"). */
   waits?: boolean
   logStart?: LogSpec[]
@@ -78,6 +85,8 @@ export interface MockJob {
   result: JobResult | null
   /** The config an install or apply uses. */
   config: Config | null
+  /** A change of ports: before and after. */
+  ports: { from: Ports; to: Ports } | null
   /** Effects on the rest of the state, done once. */
   applied: boolean
   /** The package's version switched (package upgrade, end of the install step). */
@@ -110,6 +119,16 @@ export interface MockDb {
   failures: Failures
   /** Ports in use on the NAS, besides the container's own. */
   ports: Record<number, { kind: 'qts' | 'container' | 'process'; name: string | null }>
+  /** The NAS's interfaces an own address can be on. */
+  networks: NetworkInterface[]
+  /** Who has an address on the home network: another container (name) or a device (MAC address). */
+  addresses: Record<string, { container: string } | { mac: string }>
+  /** The NAS cannot ask the network who has an address. */
+  probeBroken: boolean
+  /** The MAC address a new own address gets. */
+  mac: string
+  /** DHCP: the address the router gave, since when, and the one before it until the page has shown it. */
+  lease: { ip: string; since: number; moved: { from: string; at: number } | null } | null
   folders: Record<string, string[]>
   freeBytes: Record<string, number>
   users: NasUser[]
@@ -121,14 +140,44 @@ export const setupCode = '7KQ2-RM9X-HN3S'
 const imageDigest =
   'ghcr.io/ctsite/icloud-vault@sha256:4f1c9a07d2b84e65c3a1f0d9b7e2c4a6158d3e9f0b7c2a4d6e8f1a3c5b7d9e07a'
 
+export const mockMac = '02:42:5e:7a:21:0c'
+
 export const defaultConfig: Config = {
   folders: {
     data: '/share/Container/icloud-vault/data',
     cache: '/share/Container/icloud-vault/cache',
     photos: [{ host: '/share/Photos/iCloud', container: '/icloud' }],
+    certificates: '',
+    extra: [],
   },
-  port: 8484,
+  network: {
+    mode: 'nas',
+    iface: 'bond0',
+    ip: '',
+    mac: mockMac,
+    httpPort: 8484,
+    httpsPort: 8485,
+    nasHttpPort: 8484,
+    nasHttpsPort: 8485,
+  },
   user: { name: 'photos', uid: 1001, gid: 100 },
+}
+
+/** The NAS's one network: a virtual switch on two adapters. */
+export function mockNetworks(): NetworkInterface[] {
+  return [
+    {
+      iface: 'bond0',
+      name: 'Adapter 1+2',
+      switchName: 'Virtual Switch 1',
+      subnet: '192.168.1.0/24',
+      gateway: '192.168.1.1',
+      nasAddress: '192.168.1.20',
+      first: '192.168.1.1',
+      last: '192.168.1.254',
+      default: true,
+    },
+  ]
 }
 
 function copy<T>(value: T): T {
@@ -150,7 +199,7 @@ function iso(ms: number): string {
 
 function folderTree(): Record<string, string[]> {
   return {
-    '/share': ['Container', 'Multimedia', 'Photos', 'Public', 'Archive'],
+    '/share': ['Container', 'Multimedia', 'Photos', 'Public', 'Web', 'Archive'],
     '/share/Container': ['icloud-vault', 'container-station-data', 'homebridge'],
     '/share/Container/icloud-vault': ['cache', 'data'],
     '/share/Container/icloud-vault/cache': [],
@@ -166,7 +215,11 @@ function folderTree(): Record<string, string[]> {
     '/share/Photos/Scanned prints': ['1998', '2004'],
     '/share/Photos/Scanned prints/1998': [],
     '/share/Photos/Scanned prints/2004': [],
-    '/share/Public': [],
+    '/share/Public': ['scan-inbox'],
+    '/share/Public/scan-inbox': [],
+    '/share/Web': ['certs'],
+    '/share/Web/certs': ['photos.example.com'],
+    '/share/Web/certs/photos.example.com': [],
     '/share/Archive': ['iCloud', 'Backups'],
     '/share/Archive/iCloud': [],
     '/share/Archive/Backups': [],
@@ -279,7 +332,7 @@ export const releases = {
 export function createDb(scenario: Scenario): MockDb {
   const now = Date.now()
   const base: MockDb = {
-    version: 2,
+    version: 3,
     speed: __MOCK_SPEED__,
     access: 'ok',
     manager: { version: '1.1.0', supportedImages: '>=1.0.0, <1.4.0' },
@@ -304,12 +357,21 @@ export function createDb(scenario: Scenario): MockDb {
       8581: { kind: 'container', name: 'homebridge' },
       5000: { kind: 'process', name: 'Plex Media Server' },
     },
+    networks: mockNetworks(),
+    addresses: {
+      '192.168.1.30': { container: 'homebridge' },
+      '192.168.1.40': { mac: 'a4:83:e7:12:9c:01' },
+    },
+    probeBroken: false,
+    mac: mockMac,
+    lease: null,
     folders: folderTree(),
     freeBytes: {
       '/share/Container': 2_540_000_000_000,
       '/share/Multimedia': 2_540_000_000_000,
       '/share/Photos': 2_540_000_000_000,
       '/share/Public': 2_540_000_000_000,
+      '/share/Web': 2_540_000_000_000,
       '/share/Archive': 7_810_000_000_000,
     },
     users: users(),
@@ -367,7 +429,7 @@ export function loadDb(fallback: Scenario): MockDb {
     const text = window.sessionStorage.getItem(storageKey)
     if (text) {
       const db = JSON.parse(text) as MockDb
-      if (db.version === 2) return db
+      if (db.version === 3) return db
     }
   } catch {
     // Start over below.

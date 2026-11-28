@@ -22,14 +22,69 @@ export interface NasUserRef {
   gid: number
 }
 
+/** Another NAS folder for Vault for iCloud to read. */
+export interface ExtraFolder {
+  host: string
+  /** The place inside Vault for iCloud: /mnt/scan-inbox. */
+  container: string
+  readOnly: boolean
+}
+
+export type NetworkMode = 'nas' | 'own'
+
+/** Whose address the website has, and its ports (docs/api.md, "Config"). */
+export interface Network {
+  mode: NetworkMode
+  /** The NAS interface of an own address (kept with the NAS's address, for going back). */
+  iface: string
+  /** The fixed address; '' for one the router gives (DHCP). */
+  ip: string
+  /** The own address's MAC address, kept through every recreate. */
+  mac: string
+  /** The ports Vault for iCloud listens on (its website changes them). */
+  httpPort: number
+  httpsPort: number
+  /** The NAS's side of the mapping; null with an own address. */
+  nasHttpPort: number | null
+  nasHttpsPort: number | null
+}
+
 export interface Config {
   folders: {
     data: string
     cache: string
     photos: PhotoFolder[]
+    /** The HTTPS certificate folder; '' for none. */
+    certificates: string
+    extra: ExtraFolder[]
   }
-  port: number
+  network: Network
   user: NasUserRef
+}
+
+/** An interface of the NAS an own address can be on (`GET /networks`). */
+export interface NetworkInterface {
+  iface: string
+  /** Its name in QTS: Adapter 1+2. */
+  name: string
+  switchName: string | null
+  subnet: string | null
+  gateway: string | null
+  nasAddress: string | null
+  first: string | null
+  last: string | null
+  default: boolean
+}
+
+/** Where the website is (`GET /service`). */
+export interface Address {
+  /** With an own address: the fixed one or the router's; null with the NAS's address or while stopped. */
+  ip: string | null
+  /** DHCP: since when it has this address. */
+  since: string | null
+  /** DHCP: the router gave another address since it was last seen. */
+  moved: { from: string; at: string } | null
+  network: NetworkInterface | null
 }
 
 export type ContainerStatus =
@@ -58,6 +113,9 @@ export interface Service {
   installed: boolean
   container: Container | null
   config: Config | null
+  address: Address | null
+  /** What the service reports of its HTTPS; none yet. */
+  https: null
   setupCode: string | null
   job: Job | null
   /** Only when not installed: what the wizard starts from. */
@@ -129,7 +187,15 @@ export interface Updates {
 export type UpgradeTarget = 'service' | 'package' | 'all'
 
 export type JobKind =
-  'install' | 'apply' | 'upgrade' | 'package_upgrade' | 'start' | 'stop' | 'restart' | 'remove'
+  | 'install'
+  | 'apply'
+  | 'ports'
+  | 'upgrade'
+  | 'package_upgrade'
+  | 'start'
+  | 'stop'
+  | 'restart'
+  | 'remove'
 
 export type JobStatus = 'running' | 'waiting' | 'succeeded' | 'failed' | 'rolled_back' | 'cancelled'
 
@@ -147,6 +213,9 @@ export type FailureReason =
   | 'download_failed'
   | 'disk_full'
   | 'port_in_use'
+  | 'address_in_use'
+  | 'address_timeout'
+  | 'network_missing'
   | 'folder_unwritable'
   | 'health_timeout'
   | 'out_of_memory'
@@ -163,6 +232,14 @@ export interface Failure {
   freeBytes: number | null
   exitCode: number | null
   previous: string | null
+  /** What the failure is about, when it is about an address, a network or a port. */
+  address?: string | null
+  mac?: string | null
+  network?: string | null
+  port?: number | null
+  field?: string | null
+  by?: string | null
+  name?: string | null
   detail: Msg | null
 }
 
@@ -175,12 +252,22 @@ export interface JobPlan {
 
 export type JobLogEntry = { time: string; msg: Msg } | { time: string; raw: string }
 
+export type Change = 'network' | 'ports' | 'folders' | 'certificates' | 'extra' | 'user'
+
 export interface JobResult {
   version?: string
   restartedAt?: string
   downtimeSeconds?: number
-  changed?: ('folders' | 'port' | 'user')[]
+  changed?: Change[]
   keptFolders?: boolean
+}
+
+/** The four ports of a network, before or after a change. */
+export interface Ports {
+  httpPort: number
+  httpsPort: number
+  nasHttpPort: number | null
+  nasHttpsPort: number | null
 }
 
 export interface Job {
@@ -191,6 +278,8 @@ export interface Job {
   from: string | null
   to: string | null
   plan: JobPlan | null
+  /** A change of ports the website asked for. */
+  ports?: { from: Ports; to: Ports } | null
   steps: JobStep[]
   failure: Failure | null
   result: JobResult | null
@@ -221,7 +310,8 @@ export interface FolderListing {
 export type NoteLevel = 'error' | 'warning' | 'info'
 
 export interface FolderNotes {
-  fields: Record<string, { level: NoteLevel; msg: Msg }>
+  /** `readOnly`: the folder can only be mounted read-only. */
+  fields: Record<string, { level: NoteLevel; msg: Msg; readOnly?: boolean }>
 }
 
 export interface PortCheck {
@@ -229,6 +319,22 @@ export interface PortCheck {
   available: boolean
   usedBy: { kind: 'qts' | 'container' | 'process'; name: string | null } | null
   msg: Msg
+}
+
+/** `POST /check/ip`. */
+export interface IpCheck {
+  valid: boolean
+  available: boolean
+  reason: 'container' | 'lan' | 'unchecked' | null
+  msg: Msg
+  mac: string | null
+  name: string | null
+}
+
+/** `GET /network/mapping`. */
+export interface Mapping {
+  nasHttpPort: number
+  nasHttpsPort: number
 }
 
 export interface NasUser {

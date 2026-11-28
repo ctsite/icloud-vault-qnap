@@ -4,15 +4,23 @@ import { useSyncExternalStore } from 'react'
  * The page's few places, in the address's hash: QTS serves static files with
  * no fallback, so a path route would not survive a reload.
  *
- *   #/            status (or the install wizard when there is no container)
- *   #/settings    settings, logs and the container's operations
- *   #/jobs/<id>   a job's progress and result
+ *   #/                   status (or the install wizard when there is no container)
+ *   #/settings           the settings, applied together
+ *   #/settings/network   the settings with the website's address open
+ *   #/log                the container's log
+ *   #/jobs/<id>          a job's progress and result
  */
-export type Route = { name: 'status' } | { name: 'settings' } | { name: 'job'; id: string }
+export type Route =
+  | { name: 'status' }
+  | { name: 'settings'; open?: 'network' }
+  | { name: 'log' }
+  | { name: 'job'; id: string }
 
 export function parseRoute(hash: string): Route {
   const path = hash.replace(/^#/, '')
   if (path === '/settings') return { name: 'settings' }
+  if (path === '/settings/network') return { name: 'settings', open: 'network' }
+  if (path === '/log') return { name: 'log' }
   const job = /^\/jobs\/([\w-]+)$/.exec(path)
   if (job?.[1]) return { name: 'job', id: job[1] }
   return { name: 'status' }
@@ -23,7 +31,9 @@ export function routeHref(route: Route): string {
     case 'status':
       return '#/'
     case 'settings':
-      return '#/settings'
+      return route.open ? `#/settings/${route.open}` : '#/settings'
+    case 'log':
+      return '#/log'
     case 'job':
       return `#/jobs/${route.id}`
   }

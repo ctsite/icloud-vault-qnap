@@ -15,7 +15,45 @@ import { cn } from '@/lib/utils'
  */
 export function serverText(t: TFunction, message: Msg, { template = false } = {}): string {
   if (template) return t(message.key, { skipInterpolation: true })
-  return t(message.key, formatArgs(message.args))
+  return t(message.key, formatArgs(worded(t, message.args)))
+}
+
+/** The words the manager sends as values (`{kind}` of a folder, `{what}` of a place), in the viewer's language. */
+function worded(t: TFunction, args: Msg['args']): Msg['args'] {
+  if (!args) return args
+  const out = { ...args }
+  switch (args.kind) {
+    case 'data':
+      out.kind = t('data', { context: 'folder' })
+      break
+    case 'cache':
+      out.kind = t('cache', { context: 'folder' })
+      break
+    case 'backup':
+      out.kind = t('backup', { context: 'folder' })
+      break
+    case 'certificates':
+      out.kind = t('HTTPS certificate', { context: 'folder' })
+      break
+    case 'other':
+      out.kind = t('other', { context: 'folder' })
+      break
+  }
+  switch (args.what) {
+    case 'data':
+      out.what = t('data', { context: 'place' })
+      break
+    case 'cache':
+      out.what = t('cache', { context: 'place' })
+      break
+    case 'temporary':
+      out.what = t('temporary files', { context: 'place' })
+      break
+    case 'backups':
+      out.what = t('backups', { context: 'place' })
+      break
+  }
+  return out
 }
 
 /** A manager message, with machine strings (paths, file names, checksums) in the monospaced face. */
@@ -23,7 +61,7 @@ export function MsgText({ msg, className }: { msg: Msg; className?: string }) {
   const { t } = useTranslation()
   const segments = fillSegments(
     serverText(t, msg, { template: true }),
-    formatArgs(msg.args),
+    formatArgs(worded(t, msg.args)),
     currentLanguage(),
   )
   return (

@@ -71,3 +71,20 @@ export const UnplugIcon = createIcon(
   'Unplug',
   'M9,3v4M15 3v4M6 7h12v3.5a6 6 0 0 1-12 0zM12 16.5V21M3 3l18 18',
 )
+export const ClockIcon = createIcon('Clock', 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7.5V12l3 2')
+/** A place on a map: where something is kept. */
+export const PinIcon = createIcon(
+  'Pin',
+  'M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11zM12 7.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z',
+)
+export const GlobeIcon = createIcon(
+  'Globe',
+  'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3.5 9h17M3.5 15h17M12 3c-2.4 2.5-3.6 5.5-3.6 9s1.2 6.5 3.6 9M12 3c2.4 2.5 3.6 5.5 3.6 9s-1.2 6.5-3.6 9',
+)
+export const ShieldIcon = createIcon(
+  'Shield',
+  'M12 3l7.5 3v5.5c0 4.6-3.2 8.2-7.5 9.5-4.3-1.3-7.5-4.9-7.5-9.5V6z',
+)
+/** Back to what it was. */
+export const UndoIcon = createIcon('Undo', 'M9,14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3')
+export const StopIcon = createIcon('Stop', 'M7,7h10v10H7z')

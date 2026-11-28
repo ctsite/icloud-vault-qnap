@@ -18,7 +18,18 @@ import {
 } from './db'
 
 import { msg } from '@/api/messages'
-import type { Config, Failure, Job, JobKind, JobLogEntry, JobPlan, JobStep, Msg } from '@/api/types'
+import type {
+  Change,
+  Config,
+  Failure,
+  Job,
+  JobKind,
+  JobLogEntry,
+  JobPlan,
+  JobStep,
+  Msg,
+  Ports,
+} from '@/api/types'
 
 const s = 1000
 
@@ -118,7 +129,7 @@ function verifySteps(
 function downloadStep(image: string, sizeBytes: number, reason?: Failure['reason']): ScriptStep {
   const step: ScriptStep = {
     key: 'download',
-    label: m(msg('Download the image')),
+    label: m(msg('Download Vault for iCloud')),
     ms: 38 * s,
     progress: { kind: 'bytes', totalBytes: sizeBytes },
     detail: m(msg('{sizeBytes}, {seconds} seconds'), { sizeBytes, seconds: 38 }),
@@ -143,6 +154,48 @@ function downloadStep(image: string, sizeBytes: number, reason?: Failure['reason
 
 function pending(key: string, label: string): ScriptStep {
   return { key, label: m(label), ms: 0 }
+}
+
+/** DHCP: the router gives the address, about 40 seconds (or never). */
+function addressStep(fails: boolean): ScriptStep {
+  const step: ScriptStep = {
+    key: 'address',
+    label: m(msg('Get an address from the router')),
+    ms: 38 * s,
+    progress: { kind: 'address' },
+    detail: m(msg('The router gave {address}'), { address: '192.168.1.57' }),
+    logStart: [say(msg('Started the container; waiting for the router to give an address'))],
+    logEnd: [say(msg('The router gave {address}'), { address: '192.168.1.57' })],
+  }
+  if (fails) {
+    step.ms = 90 * s
+    step.fails = true
+    step.detail = m(msg('The router gave no address within {seconds} seconds'), { seconds: 90 })
+    step.logEnd = [say(msg('The router gave no address within {seconds} seconds'), { seconds: 90 })]
+  }
+  return step
+}
+
+/** A failed install removes the container it made. */
+function removedStep(): ScriptStep {
+  return {
+    key: 'remove',
+    label: m(msg('Remove the container that did not start')),
+    ms: 1 * s,
+    detail: m(msg('The folders and the downloaded Vault for iCloud stay')),
+    logEnd: [say(msg('Removed the container that did not start'))],
+  }
+}
+
+function dhcp(config: Config | null | undefined): boolean {
+  return config?.network.mode === 'own' && !config.network.ip.trim()
+}
+
+/** The network line of the create step's log. */
+function networkLog(config: Config): LogSpec[] {
+  if (config.network.mode !== 'own') return []
+  const name = dhcp(config) ? 'qnet-dhcp-bond0-icv' : 'qnet-static-bond0-icv'
+  return [say(msg('Using the network {name} ({network})'), { name, network: 'Adapter 1+2' })]
 }
 
 function upgradeScript(db: MockDb, from: string, to: string, origin: 'page' | 'service'): Built {
@@ -181,7 +234,7 @@ function upgradeScript(db: MockDb, from: string, to: string, origin: 'page' | 's
     key: 'create',
     label: m(msg('Create the new container')),
     ms: 2 * s,
-    detail: m(msg('Keeps the folders, port and run-as user')),
+    detail: m(msg('Keeps the folders, network and run-as user')),
     logStart: [
       say(msg('Stopped the old container and kept it as {name}'), {
         name: 'icloud-vault-previous',
@@ -337,14 +390,14 @@ function installScript(db: MockDb, config: Config): Built {
     db.defaultImage.sizeBytes,
     reason,
   )
+  const later = [
+    pending('create', msg('Create the container')),
+    ...(dhcp(config) ? [pending('address', msg('Get an address from the router'))] : []),
+    pending('verify', msg('Make sure it works')),
+  ]
   if (download.fails) {
     return {
-      script: [
-        folders,
-        download,
-        pending('create', msg('Create the container')),
-        pending('verify', msg('Make sure it works')),
-      ],
+      script: [folders, download, ...later],
       outcome: 'failed',
       failure: failure(reason ?? 'download_failed'),
     }
@@ -353,66 +406,174 @@ function installScript(db: MockDb, config: Config): Built {
     key: 'create',
     label: m(msg('Create the container')),
     ms: 2 * s,
+    detail:
+      config.network.mode === 'own'
+        ? m(msg('On {network}, MAC address {mac}'), {
+            network: 'Adapter 1+2',
+            mac: config.network.mac,
+          })
+        : null,
+    logStart: networkLog(config),
     logEnd: [say(msg('Created the container {name}'), { name: 'icloud-vault' })],
   }
   if (reason === 'port_in_use') {
     create.fails = true
+    create.detail = null
     create.logEnd = [
       say(msg('Docker reported an error: {error}'), {
-        error: `driver failed programming external connectivity: Bind for 0.0.0.0:${config.port} failed: port is already allocated`,
+        error: `driver failed programming external connectivity: Bind for 0.0.0.0:${config.network.nasHttpPort ?? 8484} failed: port is already allocated`,
       }),
     ]
     return {
-      script: [folders, download, create, pending('verify', msg('Make sure it works'))],
+      script: [folders, download, create, ...later.slice(1)],
       outcome: 'failed',
-      failure: failure('port_in_use'),
+      failure: failure('port_in_use', { port: config.network.nasHttpPort }),
+    }
+  }
+  if (reason === 'address_in_use') {
+    create.fails = true
+    create.detail = null
+    create.logEnd = [
+      say(msg('A device answers at {address} (MAC address {mac})'), {
+        address: config.network.ip,
+        mac: 'a4:83:e7:12:9c:01',
+      }),
+    ]
+    return {
+      script: [folders, download, create, ...later.slice(1)],
+      outcome: 'failed',
+      failure: failure('address_in_use', { address: config.network.ip, mac: 'a4:83:e7:12:9c:01' }),
+    }
+  }
+  const script = [folders, download, create]
+  if (dhcp(config)) {
+    const address = addressStep(reason === 'address_timeout')
+    script.push(address)
+    if (address.fails) {
+      return {
+        script: [...script, removedStep()],
+        outcome: 'failed',
+        failure: failure('address_timeout', { seconds: 90 }),
+      }
     }
   }
   const verify = verifySteps(reason, null, 18)
   const last = verify.steps.at(-1)
   if (last && verify.outcome === 'succeeded')
     last.logEnd = [...(last.logEnd ?? []), say(msg('Done'))]
-  return {
-    script: [folders, download, create, ...verify.steps],
-    outcome: verify.outcome,
-    failure: verify.failure,
-  }
+  script.push(...verify.steps)
+  if (verify.outcome !== 'succeeded') script.push(removedStep())
+  return { script, outcome: verify.outcome, failure: verify.failure }
 }
 
-function applyScript(db: MockDb): Built {
-  const reason = db.failures.apply
+/** Applying settings, or the ports the website asked for: recreate, roll back when it fails. */
+function replaceScript(
+  db: MockDb,
+  kind: 'apply' | 'ports',
+  config: Config | null,
+  ports: Ports | null,
+): Built {
+  const reason = kind === 'apply' ? db.failures.apply : db.failures.ports
+  const script: ScriptStep[] = []
+  if (kind === 'ports' && ports) {
+    script.push({
+      key: 'check',
+      label: m(msg('Check the new ports')),
+      ms: 6 * s,
+      waits: true,
+      detail: m(msg('No program on the NAS uses {port}'), {
+        port: ports.nasHttpsPort ?? ports.httpsPort,
+      }),
+      logStart: [
+        say(msg('Vault for iCloud asked for new ports: website {http}, HTTPS {https}'), {
+          http: ports.httpPort,
+          https: ports.httpsPort,
+        }),
+      ],
+      logEnd: [
+        say(msg('Vault for iCloud paused its syncs; changing the ports')),
+        say(msg('Checked {port}: free'), { port: ports.nasHttpsPort ?? ports.httpsPort }),
+      ],
+    })
+  }
   const stop: ScriptStep = {
     key: 'stop',
-    label: m(msg('Stop the container')),
+    label: m(msg('Stop the current container and keep it aside')),
     ms: 2 * s,
-    logStart: [say(msg('Applying the new settings'))],
+    detail: m(msg('Kept as {name}'), { name: 'icloud-vault-previous' }),
+    logStart: kind === 'apply' ? [say(msg('Applying the new settings'))] : [],
     logEnd: [
       say(msg('Stopped the old container and kept it as {name}'), {
         name: 'icloud-vault-previous',
       }),
     ],
   }
+  if (reason === 'address_in_use' && config) {
+    stop.fails = true
+    stop.detail = null
+    stop.logEnd = [
+      say(msg('A device answers at {address} (MAC address {mac})'), {
+        address: config.network.ip,
+        mac: 'a4:83:e7:12:9c:01',
+      }),
+    ]
+    return {
+      script: [
+        stop,
+        pending('create', msg('Create the container with the new settings')),
+        pending('verify', msg('Make sure it works')),
+        pending('cleanup', msg('Remove the old container')),
+      ],
+      outcome: 'failed',
+      failure: failure('address_in_use', { address: config.network.ip, mac: 'a4:83:e7:12:9c:01' }),
+    }
+  }
   const create: ScriptStep = {
     key: 'create',
-    label: m(msg('Create the container with the new settings')),
+    label:
+      kind === 'apply'
+        ? m(msg('Create the container with the new settings'))
+        : m(msg('Create the container with the new ports')),
     ms: 2 * s,
+    detail:
+      kind === 'ports' && ports
+        ? m(msg('Website {http}, HTTPS {https}'), { http: ports.httpPort, https: ports.httpsPort })
+        : null,
+    logStart: config ? networkLog(config) : [],
     logEnd: [say(msg('Created the container {name}'), { name: 'icloud-vault' })],
   }
-  const verify = verifySteps(
-    reason,
-    {
-      label: m(msg('Switch back to the previous settings')),
-      detail: m(msg('The previous settings are back')),
-      log: [
-        say(msg('Removed the new container and gave {name} its name back'), {
-          name: 'icloud-vault-previous',
-        }),
-        say(msg('The previous settings passed the health check; switched back')),
-      ],
-    },
-    14,
-  )
-  const script = [stop, create, ...verify.steps]
+  script.push(stop, create)
+  const rollback = {
+    label: m(msg('Switch back to the previous settings')),
+    detail: m(msg('The previous settings are back')),
+    log: [
+      say(msg('Removed the new container and gave {name} its name back'), {
+        name: 'icloud-vault-previous',
+      }),
+      say(msg('The previous settings passed the health check; switched back')),
+    ],
+  }
+  if (dhcp(config)) {
+    const address = addressStep(reason === 'address_timeout')
+    script.push(address)
+    if (address.fails) {
+      script.push({
+        key: 'rollback',
+        label: rollback.label,
+        ms: 11 * s,
+        placeholder: { key: 'verify', label: m(msg('Make sure it works')) },
+        detail: rollback.detail,
+        logEnd: rollback.log,
+      })
+      return {
+        script,
+        outcome: 'rolled_back',
+        failure: failure('address_timeout', { seconds: 90 }),
+      }
+    }
+  }
+  const verify = verifySteps(reason, rollback, 14)
+  script.push(...verify.steps)
   if (verify.outcome === 'succeeded') {
     script.push({
       key: 'cleanup',
@@ -490,13 +651,16 @@ const scripted: Record<JobKind, readonly Failure['reason'][]> = {
     'download_failed',
     'disk_full',
     'port_in_use',
+    'address_in_use',
+    'address_timeout',
     'health_timeout',
     'out_of_memory',
     'exited',
   ],
   upgrade: ['download_failed', 'disk_full', 'health_timeout', 'out_of_memory', 'exited'],
   package_upgrade: ['download_failed', 'checksum_mismatch', 'signature_refused', 'install_failed'],
-  apply: ['health_timeout', 'out_of_memory', 'exited'],
+  apply: ['health_timeout', 'out_of_memory', 'exited', 'address_in_use', 'address_timeout'],
+  ports: ['health_timeout', 'out_of_memory', 'exited', 'address_timeout'],
   start: [],
   stop: [],
   restart: [],
@@ -509,6 +673,7 @@ export const failureKey: Record<JobKind, keyof MockDb['failures']> = {
   upgrade: 'upgrade',
   package_upgrade: 'package',
   apply: 'apply',
+  ports: 'ports',
   start: 'start',
   stop: 'stop',
   restart: 'restart',
@@ -614,7 +779,7 @@ function withOtherFailure(
     })
     outcome = 'rolled_back'
   }
-  if (kind === 'apply' && key !== 'stop') {
+  if ((kind === 'apply' || kind === 'ports') && key !== 'stop' && key !== 'check') {
     script.splice(script.length - 1, 1, {
       key: 'rollback',
       label: m(msg('Switch back to the previous settings')),
@@ -648,6 +813,8 @@ export interface NewJob {
   to?: string | null
   plan?: JobPlan | null
   config?: Config | null
+  /** A change of ports: before and after. */
+  ports?: { from: Ports; to: Ports } | null
   startedAt?: number
   frozenAt?: number | null
 }
@@ -667,7 +834,10 @@ export function startJob(db: MockDb, spec: NewJob): MockJob {
       built = installScript(db, spec.config ?? db.config ?? defaultConfig)
       break
     case 'apply':
-      built = applyScript(db)
+      built = replaceScript(db, 'apply', spec.config ?? null, null)
+      break
+    case 'ports':
+      built = replaceScript(db, 'ports', db.config, spec.ports?.to ?? null)
       break
     default:
       built = simpleScript(spec.kind)
@@ -687,6 +857,7 @@ export function startJob(db: MockDb, spec: NewJob): MockJob {
     failure: built.failure,
     result: null,
     config: spec.config ? copy(spec.config) : null,
+    ports: spec.ports ? copy(spec.ports) : null,
     applied: false,
     switched: false,
   }
@@ -812,6 +983,12 @@ export function viewJob(db: MockDb, job: MockJob, now: number, offset = 0): Job 
             limit: step.progress.limit,
           }),
         }
+      } else if (step.progress?.kind === 'address') {
+        const seconds = Math.floor(into / s)
+        progress = {
+          percent: Math.min(95, Math.round((100 * seconds) / 40)),
+          detail: m(msg('Usually about 40 seconds; waited {seconds} so far'), { seconds }),
+        }
       } else if (step.key === 'install') {
         progress = { percent: Math.round((100 * into) / step.ms), detail: null }
       }
@@ -850,6 +1027,7 @@ export function viewJob(db: MockDb, job: MockJob, now: number, offset = 0): Job 
     plan: job.plan
       ? { ...job.plan, next: final && job.outcome === 'succeeded' ? null : job.plan.next }
       : null,
+    ports: job.ports,
     steps,
     failure: final ? job.failure : null,
     result: final ? job.result : null,
@@ -926,7 +1104,12 @@ function finish(db: MockDb, job: MockJob, at: number): void {
       }
       db.container.status = 'running'
       db.container.startedAt = iso(at)
-      db.logs = serviceLog(at, db.container.version, db.config?.port ?? 8484, db.setupCode !== null)
+      db.logs = serviceLog(
+        at,
+        db.container.version,
+        db.config?.network.httpPort ?? 8484,
+        db.setupCode !== null,
+      )
       return
     }
     case 'package_upgrade':
@@ -962,31 +1145,40 @@ function finish(db: MockDb, job: MockJob, at: number): void {
         version: db.defaultImage.version,
         image: `ghcr.io/ctsite/icloud-vault:${db.defaultImage.version}`,
       }
-      db.logs = serviceLog(at, db.defaultImage.version, job.config.port, db.setupCode !== null)
+      db.logs = serviceLog(
+        at,
+        db.defaultImage.version,
+        job.config.network.httpPort,
+        db.setupCode !== null,
+      )
       db.existingData[job.config.folders.data] = db.defaultImage.version
+      db.lease = dhcp(job.config) ? { ip: '192.168.1.57', since: at, moved: null } : null
       job.result = { version: db.defaultImage.version }
       return
     }
-    case 'apply': {
+    case 'apply':
+    case 'ports': {
       if (!db.container) return
       db.container.status = 'running'
       db.container.startedAt = iso(at)
-      if (!ok || !job.config || !db.config) return
-      const changed: ('folders' | 'port' | 'user')[] = []
-      if (JSON.stringify(job.config.folders) !== JSON.stringify(db.config.folders))
-        changed.push('folders')
-      if (job.config.port !== db.config.port) changed.push('port')
-      if (JSON.stringify(job.config.user) !== JSON.stringify(db.config.user)) changed.push('user')
-      db.config = copy(job.config)
+      if (!ok || !db.config) return
+      const next =
+        job.kind === 'ports' && job.ports ? portsApplied(db.config, job.ports.to) : job.config
+      if (!next) return
+      const changed = changesOf(db.config, next)
+      db.config = copy(next)
       for (const path of [
-        job.config.folders.data,
-        job.config.folders.cache,
-        ...job.config.folders.photos.map((p) => p.host),
+        next.folders.data,
+        next.folders.cache,
+        ...next.folders.photos.map((p) => p.host),
       ]) {
         addFolder(db, path)
       }
-      db.logs = serviceLog(at, db.container.version, job.config.port, db.setupCode !== null)
-      job.result = { changed }
+      if (changed.includes('network')) {
+        db.lease = dhcp(next) ? { ip: '192.168.1.57', since: at, moved: null } : null
+      }
+      db.logs = serviceLog(at, db.container.version, next.network.httpPort, db.setupCode !== null)
+      job.result = { changed, restartedAt: iso(at), downtimeSeconds: 31 }
       return
     }
     case 'start':
@@ -1024,6 +1216,40 @@ function finish(db: MockDb, job: MockJob, at: number): void {
       job.result = { keptFolders: true }
       return
   }
+}
+
+/** The config with the ports a change of ports made. */
+function portsApplied(config: Config, to: Ports): Config {
+  const next = copy(config)
+  next.network.httpPort = to.httpPort
+  next.network.httpsPort = to.httpsPort
+  next.network.nasHttpPort = to.nasHttpPort
+  next.network.nasHttpsPort = to.nasHttpsPort
+  return next
+}
+
+/** What differs between two configs, as an apply's result names it. */
+export function changesOf(a: Config, b: Config): Change[] {
+  const out: Change[] = []
+  const place = (c: Config) =>
+    c.network.mode === 'own'
+      ? `own ${c.network.iface} ${c.network.ip.trim()} ${c.network.mac}`
+      : 'nas'
+  if (place(a) !== place(b)) out.push('network')
+  const ports = (c: Config) =>
+    [
+      c.network.httpPort,
+      c.network.httpsPort,
+      c.network.mode === 'nas' ? c.network.nasHttpPort : c.network.httpPort,
+      c.network.mode === 'nas' ? c.network.nasHttpsPort : c.network.httpsPort,
+    ].join(' ')
+  if (ports(a) !== ports(b)) out.push('ports')
+  const owned = (c: Config) => JSON.stringify([c.folders.data, c.folders.cache, c.folders.photos])
+  if (owned(a) !== owned(b)) out.push('folders')
+  if (a.folders.certificates !== b.folders.certificates) out.push('certificates')
+  if (JSON.stringify(a.folders.extra) !== JSON.stringify(b.folders.extra)) out.push('extra')
+  if (JSON.stringify(a.user) !== JSON.stringify(b.user)) out.push('user')
+  return out
 }
 
 /** Creates a folder (and its parents) in the mock tree. */
