@@ -8,9 +8,10 @@ Vault for iCloud is a self-hosted Docker service that backs up the photos (and, 
 
 ## What the package does
 
-- **Install.** A setup wizard picks the shared folders for the service's data, cache and photos, the port and the NAS user it runs as, then pulls the service's image and creates the container.
-- **Manage.** A page on the QTS desktop shows whether the service is running, its resource use and its log, starts, stops and restarts it, changes the folders or the port, and opens the Vault for iCloud website.
-- **Upgrade safely.** An upgrade recreates the container with the new image and switches back to the previous one if it does not pass its health check within two minutes, putting the database back when the new version had changed it. The Vault for iCloud website asks the package for the same upgrade, so administrators can upgrade from there too.
+- **Install.** A setup wizard picks the shared folders for the service's data, cache and backups, the NAS user it runs as and, if you like, a folder of HTTPS certificates and other folders it may read; then where the website lives on your network. It pulls the service's image and creates the container.
+- **Give the website an address.** Either the NAS's address with a port of its own (8484 by default), or an address of its own on your home network, fixed or from your router, so the website needs no port number and never clashes with other programs on the NAS.
+- **Manage.** A page on the QTS desktop shows the website's address and whether the service is running, its resource use and its log, starts, stops and restarts it, and changes the network, the folders or the user; changes are applied together by recreating the container, which switches back if the new one does not start.
+- **Upgrade safely.** An upgrade recreates the container with the new image and switches back to the previous one if it does not pass its health check within two minutes, putting the database back when the new version had changed it. The Vault for iCloud website asks the package for the same upgrade, so administrators can upgrade from there too, and for a change of its own ports, which the package applies the same way.
 - **Upgrade itself.** The page shows new versions of the package as well, and installs them after checking their SHA-256.
 - **Keep your data.** Photos and the service's data stay in the shared folders you choose, so stopping, upgrading, removing or reinstalling the package never deletes them.
 
@@ -41,15 +42,24 @@ that:
 3. In App Center, choose **Install Manually**, pick the `.qpkg` file and
    confirm the warning.
 4. Open **Vault for iCloud** from the QTS desktop. The wizard suggests
-   folders under `/share/Container/icloud-vault/`, port 8484 and the first
-   NAS user other than `admin`; choose the shared folders where the photos
-   should go. Folders that do not exist yet are created for that user.
-5. When the container is running, the page shows the **setup code**. Open
-   the website with **Open Vault for iCloud**, enter the code and create the
-   first administrator ([the service's installation guide](https://github.com/ctsite/icloud-vault/blob/main/docs/installation.md#first-run-setup)).
+   folders under `/share/Container/icloud-vault/` and the first NAS user
+   other than `admin`; choose the shared folder where the backups should
+   go. Folders that do not exist yet are created for that user.
+5. Choose the website's address: the NAS's address with port 8484, or an
+   address of its own on a network of Container Station's virtual switch,
+   fixed or from your router (then reserve the MAC address the page shows
+   in the router, so the address stays the same).
+6. When the container is running, the page shows the website's address and
+   the **setup code**. Open the website with **Open Vault for iCloud**,
+   enter the code and create the first administrator
+   ([the service's installation guide](https://github.com/ctsite/icloud-vault/blob/main/docs/installation.md#first-run-setup)).
 
 Keep the signature setting on if you want the package to upgrade itself:
 QTS refuses unsigned packages again otherwise.
+
+For HTTPS, put the certificate and key files in a shared folder the run-as
+user can read and choose it as the folder of HTTPS certificates; Vault for
+iCloud sees it as `/certs`, and HTTPS is turned on on its website.
 
 ## Upgrading
 
@@ -65,8 +75,9 @@ the package first, then the service.
 Removing the package in App Center removes the page and the manager. The
 container, its data and photo folders stay exactly as they are, and
 installing the package again finds the container and manages it again. To
-stop the service for good, use **Stop** or **Remove container** on the page
-before removing the package; the folders are kept either way.
+stop the service for good, use **Stop** or **Remove the container** on the
+page before removing the package; the folders are kept either way. A network
+the package made for an address of its own stays too, for the next install.
 
 ## Running commands in the service
 

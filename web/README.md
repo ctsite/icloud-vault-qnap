@@ -39,9 +39,13 @@ reload (the page reloads itself after the package upgrades) keeps it. Add
 Tweaks (`src/mocks/tweaks.ts`) change the updates (`up-to-date`,
 `service-update`, `package-update`, `both-updates`, `check-failed`,
 `never-checked`), the container (`stopped`, `exited`, `starting`,
-`unhealthy`, `restarting`), hold a job at one moment for a screenshot
+`unhealthy`, `restarting`), the network (`own-fixed`, `own-dhcp`, `moved`
+for an address the router changed, `mapped`, `no-networks`, `probe-broken`,
+`port-8090-taken`) and the folders (`more-folders`), hold a job at one
+moment for a screenshot
 (`job-upgrading`, `job-upgrade-done`, `job-rolled-back`, `job-package-upgrading`,
-`job-installing`, `job-applying`, …, and `held-<kind>-<reason>` for any job kind
+`job-installing`, `job-install-dhcp`, `job-applying`, `job-apply-done`,
+`job-apply-taken`, `job-ports`, …, and `held-<kind>-<reason>` for any job kind
 and failure reason of `docs/api.md`, such as `held-install-disk_full` or
 `held-stop-running`), make the next job fail (`fail-download`,
 `fail-health`, `fail-memory`, `fail-checksum`, `fail-signature`, `fail-apply`, `fail-start`,
@@ -93,9 +97,9 @@ src/
   components/icons/       line icons and the product mark (the website's set)
   components/ui/          the components (the website's, trimmed)
   components/shell/       header, log view
-  features/               access states, wizard, status, jobs, settings, config fields
+  features/               access states, wizard, network, folders, status, settings, log, jobs, config fields
   i18n/                   i18next set-up, language choice, spacing, labels, the translation file
-  lib/                    folder rules, port rules, versions, update plan, formatting
+  lib/                    folder rules, network and address rules, versions, update plan, formatting
   mocks/                  the mock manager API (MSW handlers, state, jobs, tweaks)
   styles/                 tokens, fonts
 ```
