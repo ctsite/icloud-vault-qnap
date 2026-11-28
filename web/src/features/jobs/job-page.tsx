@@ -292,11 +292,9 @@ function ContainerJob({
       {final ? (
         <p>
           <Button asChild variant="ghost">
-            <a href={job.kind === 'apply' && job.status !== 'succeeded' ? '#/settings' : '#/'}>
+            <a href={job.kind === 'apply' ? '#/settings' : '#/'}>
               <ArrowLeftIcon />
-              {job.kind === 'apply' && job.status !== 'succeeded'
-                ? t('Back to the settings')
-                : t('Back to the status')}
+              {job.kind === 'apply' ? t('Back to the settings') : t('Back to the status')}
             </a>
           </Button>
         </p>

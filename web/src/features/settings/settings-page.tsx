@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { describeChanges } from './changes'
@@ -84,6 +84,8 @@ function SettingsForm({ saved, openOnArrival }: { saved: Config; openOnArrival?:
   const [confirming, setConfirming] = useState(false)
   const [applying, setApplying] = useState(false)
   const [applyError, setApplyError] = useState<ApiError | null>(null)
+  /** Apply was pressed while a check was still running: ask when it answers. */
+  const [waiting, setWaiting] = useState(false)
   const users = useNasUsers()
   const networks = useNetworks()
   const notes = useFolderNotes(config)
@@ -199,13 +201,21 @@ function SettingsForm({ saved, openOnArrival }: { saved: Config; openOnArrival?:
 
   const askToApply = () => {
     setSubmitted(true)
-    if (blocking > 0 || checks.checking) {
+    if (blocking > 0) {
       window.requestAnimationFrame(() =>
         document.querySelector<HTMLElement>('#main [aria-invalid="true"]')?.focus(),
       )
       return
     }
+    if (checks.checking) {
+      setWaiting(true)
+      return
+    }
     setConfirming(true)
+  }
+  if (waiting && !checks.checking) {
+    setWaiting(false)
+    if (blocking === 0) setConfirming(true)
   }
 
   const apply = async () => {
@@ -780,7 +790,7 @@ function Section({
   addon?: React.ReactNode
   children: React.ReactNode
 }) {
-  const id = `section-${title.replace(/\W+/g, '-')}`
+  const id = useId()
   return (
     <section aria-labelledby={id} className="flex flex-col gap-3">
       <h2 id={id} className="flex items-baseline gap-2 px-1 text-lg">
@@ -850,10 +860,16 @@ function Row({
               variant="secondary"
               size="sm"
               aria-expanded={open}
-              aria-label={open ? t('Close: {name}', { name }) : t('Edit: {name}', { name })}
+              aria-label={
+                open
+                  ? t('Close: {name}', { name })
+                  : editLabel
+                    ? t('{action}: {name}', { action: editLabel, name })
+                    : t('Edit: {name}', { name })
+              }
               onClick={onEdit}
             >
-              {open ? t('Close') : (editLabel ?? t('Edit'))}
+              {open ? t('Close', { context: 'row' }) : (editLabel ?? t('Edit'))}
             </Button>
           ) : null}
           {onEdit && changed && onUndo ? (
@@ -864,7 +880,7 @@ function Row({
               aria-label={open ? t('Close: {name}', { name }) : t('Edit: {name}', { name })}
               onClick={onEdit}
             >
-              {open ? t('Close') : t('Edit')}
+              {open ? t('Close', { context: 'row' }) : t('Edit')}
             </Button>
           ) : null}
         </span>

@@ -128,10 +128,10 @@ export function FolderSection({
   return (
     <div className={cn('flex flex-col gap-3 px-4 py-4 md:px-5', className)}>
       <div className="flex flex-col gap-0.5">
-        <h3 className="flex flex-wrap items-center gap-2 text-[15px] leading-6 font-semibold">
+        <h2 className="flex flex-wrap items-center gap-2 text-[15px] leading-6 font-semibold">
           {title}
           {titleAddon}
-        </h3>
+        </h2>
         {text ? <p className="text-cap text-muted-foreground">{text}</p> : null}
       </div>
       {children}

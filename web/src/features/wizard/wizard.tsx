@@ -104,6 +104,8 @@ export function Wizard() {
   const [serverFields, setServerFields] = useState<Record<string, Msg>>({})
   const [submitError, setSubmitError] = useState<ApiError | null>(null)
   const [creating, setCreating] = useState(false)
+  /** Next was pressed while a check was still running: go on when it answers. */
+  const [waiting, setWaiting] = useState(false)
   const headingRef = useRef<HTMLHeadingElement>(null)
   const browseReturn = useRef<HTMLElement | null>(null)
   const firstRender = useRef(true)
@@ -214,8 +216,12 @@ export function Wizard() {
       setSubmitted(false)
       setStep(1)
     } else if (step === 1) {
-      if (networkBlocked || checks.checking) {
+      if (networkBlocked) {
         focusFirstInvalid()
+        return
+      }
+      if (checks.checking) {
+        setWaiting(true)
         return
       }
       setSubmitted(false)
@@ -244,6 +250,16 @@ export function Wizard() {
       }
     } finally {
       setCreating(false)
+    }
+  }
+
+  if (waiting && !checks.checking) {
+    setWaiting(false)
+    if (networkBlocked) {
+      setSubmitted(true)
+    } else {
+      setSubmitted(false)
+      setStep(2)
     }
   }
 
@@ -427,7 +443,11 @@ export function Wizard() {
         ) : null}
       </Main>
       <BottomBar label={t('Install steps')}>
-        {blocked ? (
+        {waiting ? (
+          <p className="min-w-0 flex-1 text-sm" role="status">
+            {t('Checking…')}
+          </p>
+        ) : blocked ? (
           <p className="flex min-w-0 flex-1 items-center gap-2 text-sm font-semibold" role="status">
             <AlertCircleIcon size={18} className="flex-none" />
             {blocked}

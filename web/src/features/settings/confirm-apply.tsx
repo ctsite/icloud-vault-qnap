@@ -79,7 +79,7 @@ export function ConfirmApply({
             <AlertDialog.Title className="text-lg">
               {t('Apply these {count} changes?', {
                 count: changes.length,
-                defaultValue_one: 'Apply this {count} change?',
+                defaultValue_one: 'Apply this change?',
               })}
             </AlertDialog.Title>
             {moves ? (
