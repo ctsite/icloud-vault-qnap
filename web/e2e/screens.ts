@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page } from '@playwright/test'
 
-import type { Scenario, Translate } from './fixtures'
+import { goToHash, type Scenario, type Translate } from './fixtures'
 
 /** One screen in one state: how to get there, and what proves it is ready. */
 export interface Screen {
@@ -869,7 +869,7 @@ screens.push(
     ready: async (page, tr) => {
       // The job takes the page; coming back to the status shows the way to it.
       await expect(page).toHaveURL(/#\/jobs\//)
-      await page.goto('./#/')
+      await goToHash(page, '#/')
       await expect(page.getByRole('link', { name: tr('Show progress') })).toBeVisible()
     },
   },
@@ -904,7 +904,7 @@ screens.push(
     scenario: 'fresh',
     tweaks: ['held-install-port_in_use'],
     ready: async (page, tr) => {
-      await page.goto('./#/')
+      await goToHash(page, '#/')
       await expect(
         page.getByText(
           tr(

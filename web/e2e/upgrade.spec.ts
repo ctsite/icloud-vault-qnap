@@ -1,4 +1,4 @@
-import { expect, open, test } from './fixtures'
+import { expect, goToHash, open, test } from './fixtures'
 
 const slow = { timeout: 20_000 }
 
@@ -162,6 +162,6 @@ test('follows an upgrade the website asked for', async ({ page, tr }) => {
   // Nothing to press while the website drives it.
   await expect(page.getByRole('button', { name: tr('Try again') })).toHaveCount(0)
   // Back on the status, a banner leads to it.
-  await page.goto('./#/')
+  await goToHash(page, '#/')
   await expect(page.getByRole('link', { name: tr('Show progress') })).toBeVisible()
 })

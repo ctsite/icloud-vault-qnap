@@ -87,6 +87,18 @@ export async function open(
   await page.goto(`./?mock=${scenario}${extra}${hash}`)
 }
 
+/**
+ * Goes to another place of the page the way a link in it does: the hash
+ * changes in the same document. A new navigation (`page.goto`) would load
+ * the page again without `?mock=…`, so the mock would start from the state
+ * it saved, and right after `open` it may not have saved one yet.
+ */
+export async function goToHash(page: Page, hash: string) {
+  await page.evaluate((next) => {
+    window.location.hash = next
+  }, hash)
+}
+
 /** Waits until the web fonts the page uses have loaded. */
 export async function fontsReady(page: Page): Promise<void> {
   await page.evaluate(() => document.fonts.ready.then(() => undefined))
