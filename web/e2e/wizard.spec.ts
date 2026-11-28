@@ -15,10 +15,10 @@ function inContext(testInfo: TestInfo, english: string, context: string): string
 
 async function toNetwork(page: Page, tr: Translate) {
   await page.getByRole('button', { name: tr('Next') }).click()
-  await expect(page.getByRole('heading', { name: tr("The website's address") })).toBeVisible()
+  await expect(page.getByRole('textbox', { name: tr('Website: port on the NAS') })).toBeVisible()
 }
 
-test('installs with the keyboard alone', async ({ page, tr }) => {
+test('installs with the keyboard alone', async ({ page, tr }, testInfo) => {
   await open(page, '', 'fresh')
   await expect(page.getByRole('heading', { name: tr('Where things go on the NAS') })).toBeVisible()
 
@@ -65,7 +65,9 @@ test('installs with the keyboard alone', async ({ page, tr }) => {
   await page.keyboard.press('Enter')
 
   // The network: the NAS's address, with another port on the NAS.
-  await expect(page.getByRole('heading', { name: tr("The website's address") })).toBeFocused()
+  const title = page.getByRole('heading', { level: 1 })
+  await expect(title).toBeFocused()
+  await expect(title).toHaveText(inContext(testInfo, "The website's address", 'step'))
   const port = page.getByRole('textbox', { name: tr('Website: port on the NAS') })
   await tabTo(page, port)
   await page.keyboard.press('ControlOrMeta+A')

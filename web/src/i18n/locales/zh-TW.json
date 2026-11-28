@@ -468,6 +468,7 @@
   "The website was back at {time}, {duration} after it stopped.": "網站在{time}恢復，前後{duration}。",
   "The website was back at {time}, {duration} after it stopped. The old container is removed; the data is in the same folders.": "網站在{time}恢復，前後{duration}。舊的容器已經移除，資料還在原本的資料夾。",
   "The website's address": "網站的位址",
+  "The website's address_step": "網站要用哪個位址",
   "The {kind} folder {path} is inside this folder. Chosen folders can't contain each other; choose another one.": "「{kind}」資料夾{path}在這個資料夾裡面。選的資料夾不能互相包含，請選別的資料夾。",
   "There is no container yet": "還沒有容器",
   "There is not enough free space on the NAS for the download ({size} left).": "NAS 上的空間不夠下載（只剩{size}）。",

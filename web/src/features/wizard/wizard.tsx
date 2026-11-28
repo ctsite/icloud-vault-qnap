@@ -264,7 +264,7 @@ export function Wizard() {
 
   const titles = [
     t('Where things go on the NAS'),
-    t("The website's address"),
+    t("The website's address", { context: 'step' }),
     t('Check, then install'),
   ]
   let blocked: string | null = null
