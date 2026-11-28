@@ -6,14 +6,14 @@ import { defineConfig, type Project } from '@playwright/test'
  * /IcloudVault/ with the package's headers (scripts/serve.ts). They use the
  * installed Google Chrome; no browser is downloaded.
  *
- * Every test runs eight times: 1280 and 390 px wide, light and dark,
+ * Every test runs eight times: 1440 and 390 px wide, light and dark,
  * Traditional Chinese and English. `ICV_E2E_PORT` lets several checkouts
  * run their tests at once.
  */
 const port = Number(process.env.ICV_E2E_PORT ?? 4190)
 
 const widths = [
-  { name: '1280', viewport: { width: 1280, height: 900 }, phone: false },
+  { name: '1440', viewport: { width: 1440, height: 900 }, phone: false },
   { name: '390', viewport: { width: 390, height: 844 }, phone: true },
 ] as const
 const themes = ['light', 'dark'] as const

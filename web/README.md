@@ -74,7 +74,7 @@ the machine; Playwright downloads no browser. They run against
 `scripts/serve.ts`, which sends the header policy of the package's Apache
 configuration, while the page carries its own stricter policy in a `<meta>`
 element (`csp.ts`); every test fails on a console error or warning, an
-uncaught exception or a policy violation. Each runs eight times: at 1280 and
+uncaught exception or a policy violation. Each runs eight times: at 1440 and
 390 px wide, light and dark, in Traditional Chinese and English.
 `ICV_E2E_PORT` (default 4190) picks the port.
 

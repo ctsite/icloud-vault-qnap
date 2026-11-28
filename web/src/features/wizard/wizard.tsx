@@ -253,13 +253,12 @@ export function Wizard() {
     }
   }
 
-  if (waiting && !checks.checking) {
+  // Next waited for a check: go on (or show what is wrong) once it answers, unless Back left the step.
+  if (waiting && (step !== 1 || !checks.checking)) {
     setWaiting(false)
-    if (networkBlocked) {
-      setSubmitted(true)
-    } else {
-      setSubmitted(false)
-      setStep(2)
+    if (step === 1) {
+      setSubmitted(networkBlocked)
+      if (!networkBlocked) setStep(2)
     }
   }
 
@@ -463,6 +462,7 @@ export function Wizard() {
             className="max-md:h-12 max-md:flex-1"
             onClick={() => {
               setSubmitted(false)
+              setWaiting(false)
               setStep((step - 1) as Step)
             }}
           >

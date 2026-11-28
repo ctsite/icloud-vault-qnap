@@ -191,6 +191,7 @@ function SettingsForm({ saved, openOnArrival }: { saved: Config; openOnArrival?:
   }
 
   const discard = () => {
+    setWaiting(false)
     setConfig(saved)
     setDraft(draftOf(saved.network))
     setOpen(new Set())
@@ -215,7 +216,8 @@ function SettingsForm({ saved, openOnArrival }: { saved: Config; openOnArrival?:
   }
   if (waiting && !checks.checking) {
     setWaiting(false)
-    if (blocking === 0) setConfirming(true)
+    // Still something to apply: the changes may have been cancelled or undone meanwhile.
+    if (blocking === 0 && changes.length > 0) setConfirming(true)
   }
 
   const apply = async () => {

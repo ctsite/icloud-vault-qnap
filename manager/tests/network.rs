@@ -373,6 +373,36 @@ fn a_change_of_ports_without_proceed_is_cancelled() {
 }
 
 #[test]
+fn a_change_of_ports_and_an_upgrade_exclude_each_other() {
+    let env = Env::new();
+    env.install();
+    let token = env.token();
+    env.docker.offer(&format!("{REPO}@{DIGEST_A}"), Image::good("0.1.5"));
+    let upgrade = |id: &str| {
+        env.service(
+            &token,
+            "POST",
+            "/upgrades",
+            Some(json!({ "id": id, "from": "0.1.1", "to": "0.1.5", "image": format!("{REPO}@{DIGEST_A}"),
+                         "healthTimeoutSeconds": 120, "stopTimeoutSeconds": 90 })),
+        )
+    };
+    // A change of ports waiting for proceed: an upgrade has to wait.
+    assert_eq!(ports_request(&env, &token, "p11", 8500, 8485).0, 202);
+    let (status, v) = upgrade("u11");
+    assert_eq!((status, v["code"].as_str()), (409, Some("busy")), "{v}");
+    env.service(&token, "DELETE", "/network/ports/p11", None);
+    assert_eq!(env.wait_job("p11")["status"], "cancelled");
+    // An upgrade being prepared: a change of ports has to wait.
+    let (status, v) = upgrade("u12");
+    assert_eq!(status, 202, "{v}");
+    let (status, v) = ports_request(&env, &token, "p12", 8500, 8485);
+    assert_eq!((status, v["code"].as_str()), (409, Some("busy")), "{v}");
+    env.service(&token, "DELETE", "/upgrades/u12", None);
+    let _ = env.wait_job("u12");
+}
+
+#[test]
 fn a_port_taken_in_the_meantime_fails_or_rolls_back() {
     let env = Env::new();
     env.install();

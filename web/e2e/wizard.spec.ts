@@ -213,10 +213,10 @@ test('installs with a fixed address of its own, once no device answers at it', a
       tr("This is the NAS's own address. To share it, choose “Use the NAS's address” instead."),
     ),
   ).toBeVisible()
-  await address.fill('192.168.1.50')
-  await expect(page.getByText(tr('No device is using this address right now'))).toBeVisible()
   // Its own address: the web's own ports, and no number after the address.
   await expect(page.getByRole('textbox', { name: tr('Website'), exact: true })).toHaveValue('80')
+  // Next while the address is still being checked goes on once the check answers.
+  await address.fill('192.168.1.50')
   await page.getByRole('button', { name: tr('Next') }).click()
   await expect(
     page.getByText(tr('Its own address, fixed at {address}', { address: '192.168.1.50' })),
