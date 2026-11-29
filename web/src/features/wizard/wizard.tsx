@@ -50,6 +50,7 @@ import { NetworkChoice } from '@/features/network/network-fields'
 import { configFolderProblems, normalizeFolder } from '@/lib/folders'
 import { formatBytes } from '@/lib/format'
 import {
+  addressFormProblem,
   addressText,
   domainProblem,
   interfaceOf,
@@ -132,10 +133,13 @@ export function Wizard() {
       ? { ...typedDraft, iface: fallbackIface.iface }
       : typedDraft
   const checks = useNetworkChecks(draft, null, networks, { servicePorts: true })
-  const domainState = useDomainCheck(domainOpen ? draft.domain : '', {
-    mode: draft.mode,
-    ip: draft.mode === 'own' && draft.fixed ? draft.ip : '',
-  })
+  const fixedIp = draft.mode === 'own' && draft.fixed
+  // A fixed address not typed in full yet is nothing to compare the name with (an empty one is not DHCP).
+  const domainState = useDomainCheck(
+    domainOpen ? draft.domain : '',
+    { mode: draft.mode, ip: fixedIp ? draft.ip : '' },
+    !fixedIp || !addressFormProblem(draft.ip),
+  )
   const pageHost = window.location.hostname
 
   // Each step starts at its heading, for keyboards and screen readers.

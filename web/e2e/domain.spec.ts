@@ -219,7 +219,11 @@ test('compares the name with an address the router has not given yet', async ({ 
       ),
     ),
   ).toBeVisible()
+  // A fixed address not typed in full yet is nothing to compare with.
   await page.getByRole('radio', { name: tr('Fixed address') }).check()
+  await expect(page.getByText(tr('This name is found'))).toHaveCount(0)
+  await page.locator('input[id$="-ip"]').fill('192.168.1')
+  await expect(page.getByText(tr('Looking the name up…'))).toHaveCount(0)
   await page.locator('input[id$="-ip"]').fill('192.168.1.50')
   await expect(page.getByText(tr('Points to another address'), { exact: true })).toBeVisible()
   await expect(
