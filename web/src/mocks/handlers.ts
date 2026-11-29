@@ -13,6 +13,8 @@ import { msg } from '@/api/messages'
 import type {
   Address,
   Config,
+  DomainCheck,
+  DomainTarget,
   FolderNotes,
   IpCheck,
   Msg,
@@ -31,8 +33,10 @@ import {
 } from '@/lib/folders'
 import {
   addressFormProblem,
+  domainProblem,
   maxPort,
   minNasPort,
+  normalizeDomain,
   nasPortProblem,
   sameNasPorts,
   sameServicePorts,
@@ -156,6 +160,43 @@ function validateNetwork(db: MockDb, n: Network | undefined, fields: Record<stri
   }
 }
 
+/** The website's addresses a name is compared with (docs/api.md, `POST /check/domain`). */
+function expectedAddresses(db: MockDb, target: Partial<DomainTarget>, host: string): string[] {
+  const n = db.installed ? db.config?.network : null
+  const mode = target.mode ?? n?.mode ?? 'nas'
+  const ip = (target.mode ? target.ip : n?.ip)?.trim() ?? ''
+  if (mode === 'nas') {
+    const nas = db.networks.flatMap((candidate) =>
+      candidate.nasAddress ? [candidate.nasAddress] : [],
+    )
+    return nas.includes(host) ? [host, ...nas.filter((address) => address !== host)] : nas
+  }
+  if (ip) return [ip]
+  const running = db.container?.status !== 'stopped' && db.container?.status !== 'exited'
+  return n?.mode === 'own' && !n.ip && running && db.lease ? [db.lease.ip] : []
+}
+
+function domainCheck(db: MockDb, domain: string, expected: string[]): DomainCheck {
+  const name = normalizeDomain(domain)
+  const problem =
+    domainProblem(name) ??
+    (name
+      ? null
+      : {
+          key: msg('Enter the whole name, with at least one dot, for example photos.example.com.'),
+        })
+  if (problem) return { valid: false, state: null, resolves: [], expected: [], msg: problem }
+  const answer = db.dns[name]
+  if (answer === 'slow')
+    return { valid: true, state: 'unchecked', resolves: [], expected, msg: null }
+  const resolves = [...(answer ?? [])].sort()
+  let state: DomainCheck['state'] = 'elsewhere'
+  if (resolves.length === 0) state = 'missing'
+  else if (expected.length === 0) state = 'found'
+  else if (resolves.some((address) => expected.includes(address))) state = 'here'
+  return { valid: true, state, resolves, expected, msg: null }
+}
+
 function validateConfig(db: MockDb, config: Partial<Config> | undefined): Record<string, Msg> {
   const fields: Record<string, Msg> = {}
   if (!config?.folders || !config.user || !config.network) {
@@ -172,6 +213,8 @@ function validateConfig(db: MockDb, config: Partial<Config> | undefined): Record
     }
   }
   validateNetwork(db, config.network, fields)
+  const domain = domainProblem(config.network.domain)
+  if (domain) fields['network.domain'] = domain
   if (!db.users.some((user) => user.name === config.user?.name)) {
     fields.user = { key: msg('This NAS user no longer exists') }
   }
@@ -434,6 +477,7 @@ function normalized(config: Config): Config {
     next.network.nasHttpsPort = null
   }
   next.network.mac ||= defaultConfig.network.mac
+  next.network.domain = normalizeDomain(next.network.domain)
   return next
 }
 
@@ -641,6 +685,8 @@ export function createHandlers(store: MockStore) {
         const blocked = busy(db, now)
         if (blocked) return blocked
         const body = await readJson<{ config: Config }>(request)
+        // The domain name is saved on its own: the one in effect goes on.
+        if (body?.config?.network) body.config.network.domain = db.config.network.domain
         const fields = validateConfig(db, body?.config)
         if (Object.keys(fields).length) {
           return fail(422, 'validation', { key: msg('Check the fields marked in red') }, { fields })
@@ -650,6 +696,32 @@ export function createHandlers(store: MockStore) {
         }
         const config = body?.config ? normalized(body.config) : null
         return ok({ jobId: startJob(db, { kind: 'apply', config }).id }, 202)
+      }),
+    ),
+
+    http.post(
+      `${base}/service/domain`,
+      route(async ({ request, db }) => {
+        if (methodOf(request) !== 'PUT') {
+          return fail(405, 'method_not_allowed', { key: msg('The request was not understood') })
+        }
+        const body = await readJson<{ domain: string }>(request)
+        if (typeof body?.domain !== 'string')
+          return fail(400, 'bad_request', { key: msg('The request was not understood') })
+        if (!db.installed || !db.config)
+          return fail(409, 'conflict', { key: msg('There is no container yet') })
+        const domain = normalizeDomain(body.domain)
+        const problem = domainProblem(domain)
+        if (problem) {
+          return fail(
+            422,
+            'validation',
+            { key: msg('Check the fields marked in red') },
+            { fields: { domain: problem } },
+          )
+        }
+        db.config.network.domain = domain
+        return ok({ domain })
       }),
     ),
 
@@ -904,6 +976,33 @@ export function createHandlers(store: MockStore) {
         const held =
           db.installed && db.config?.network.mode === 'own' && db.config.network.ip === body?.ip
         return ok(ipCheck(db, body?.iface ?? '', body?.ip ?? '', held))
+      }),
+    ),
+
+    http.post(
+      `${base}/check/domain`,
+      route(async ({ request, db }) => {
+        const body = await readJson<{
+          domain: string
+          mode: DomainTarget['mode']
+          ip: string
+          host: string
+        }>(request)
+        const ip = body?.mode === 'own' ? (body.ip ?? '').trim() : ''
+        const wrong = ip ? addressFormProblem(ip) : null
+        if (wrong) {
+          return fail(
+            422,
+            'validation',
+            { key: msg('Check the fields marked in red') },
+            { fields: { ip: wrong } },
+          )
+        }
+        const expected = expectedAddresses(db, body ?? {}, body?.host ?? '')
+        const check = domainCheck(db, body?.domain ?? '', expected)
+        // The NAS waits for a resolver that does not answer.
+        if (check.state === 'unchecked') await delay(store.latency ? 2000 : 300)
+        return ok(check)
       }),
     ),
 

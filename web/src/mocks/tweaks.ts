@@ -310,6 +310,36 @@ export const tweaks: Record<string, (db: MockDb) => void> = {
       { host: '/share/Public/scan-inbox', container: '/mnt/scan-inbox', readOnly: true },
     ]
   },
+  // The domain name (set after the network's tweak, so it points to the address the website has then)
+  domain: (db) => {
+    const n = db.config?.network
+    if (!n) return
+    n.domain = 'photos.example.com'
+    const own = n.ip !== '' ? n.ip : (db.lease?.ip ?? '192.168.1.57')
+    const at = n.mode === 'own' ? own : '192.168.1.20'
+    db.dns['photos.example.com'] = [at]
+  },
+  'domain-elsewhere': (db) => {
+    if (!db.config) return
+    db.config.network.domain = 'photos.example.com'
+    db.dns['photos.example.com'] = ['192.168.1.8']
+  },
+  'domain-missing': (db) => {
+    if (!db.config) return
+    db.config.network.domain = 'photos.example.com'
+    delete db.dns['photos.example.com']
+  },
+  'domain-slow': (db) => {
+    if (!db.config) return
+    db.config.network.domain = 'photos.example.com'
+    db.dns['photos.example.com'] = 'slow'
+  },
+  'domain-long': (db) => {
+    if (!db.config) return
+    const name = 'family-photo-album.living-room-nas.home.example.com'
+    db.config.network.domain = name
+    db.dns[name] = ['192.168.1.20']
+  },
   'no-networks': (db) => {
     db.networks = []
   },

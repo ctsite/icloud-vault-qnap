@@ -32,7 +32,13 @@ import { downloadText } from '@/lib/clipboard'
 import { AddressText } from '@/features/network/address'
 import { formatClock, formatDuration, formatTime, joinSentences } from '@/lib/format'
 import { useNow } from '@/lib/hooks'
-import { addressText, downtime, websiteAddress, type WebsiteAddress } from '@/lib/network'
+import {
+  addressText,
+  downtime,
+  namedAddress,
+  websiteAddress,
+  type WebsiteAddress,
+} from '@/lib/network'
 
 /** A job's page: its steps, its log and how it ended. */
 export function JobPage({ id }: { id: string }) {
@@ -254,6 +260,7 @@ function ContainerJob({
         <Outcome
           job={job}
           site={site}
+          domain={service.config?.network.domain ?? ''}
           onRetry={canRetry ? () => void retry() : null}
           retrying={pending}
           onSaveLog={() => saveLog(t, job, log)}
@@ -306,18 +313,22 @@ function ContainerJob({
 function Outcome({
   job,
   site,
+  domain,
   onRetry,
   retrying,
   onSaveLog,
 }: {
   job: Job
   site: WebsiteAddress | null
+  /** The domain name "Open" uses. */
+  domain: string
   onRetry: (() => void) | null
   retrying: boolean
   onSaveLog: () => void
 }) {
   const { t } = useTranslation()
   const url = site ? addressText(site) : null
+  const openUrl = site ? addressText(namedAddress(site, domain)) : null
   if (job.status === 'succeeded') {
     if ((job.kind === 'apply' || job.kind === 'ports') && site) {
       const moved = job.result?.changed?.some(
@@ -348,9 +359,9 @@ function Outcome({
               ])}
             </p>
           </div>
-          {url ? (
+          {openUrl ? (
             <Button asChild variant="primary">
-              <a href={url} target="_blank" rel="noopener noreferrer">
+              <a href={openUrl} target="_blank" rel="noopener noreferrer">
                 {t('Open Vault for iCloud')}
                 <ExternalLinkIcon />
               </a>
@@ -378,9 +389,9 @@ function Outcome({
           <p className="font-semibold">{jobDoneTitle(t, job)}</p>
           {text ? <p className="text-sm">{text}</p> : null}
         </div>
-        {url && (job.kind === 'upgrade' || job.kind === 'install') ? (
+        {openUrl && (job.kind === 'upgrade' || job.kind === 'install') ? (
           <Button asChild variant="primary">
-            <a href={url} target="_blank" rel="noopener noreferrer">
+            <a href={openUrl} target="_blank" rel="noopener noreferrer">
               {t('Open Vault for iCloud')}
               <ExternalLinkIcon />
             </a>

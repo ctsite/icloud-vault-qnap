@@ -7,8 +7,8 @@ import { expect, test } from '@playwright/test'
 /**
  * The page against the real manager (playwright.manager.config.ts): install
  * from the wizard, move the website to an address of its own, the ports the
- * website asks for, an upgrade that works, and one that switches back. One
- * manager for the whole file, so the tests run in order.
+ * website asks for, an upgrade that works, one that switches back, and a
+ * domain name. One manager for the whole file, so the tests run in order.
  */
 test.describe.configure({ mode: 'serial' })
 
@@ -142,4 +142,32 @@ test('switches back when the new version stops', async ({ page }) => {
     'href',
     'http://192.168.1.50',
   )
+})
+
+test('saves a domain name at once and opens the website by it', async ({ page }) => {
+  await page.goto('./#/settings')
+  const row = page.locator('#row-domain')
+  await row.getByRole('button', { name: 'Enter a name: Domain name' }).click()
+  await page.getByRole('textbox', { name: 'Domain name' }).fill('album.example.com')
+  await expect(row.getByText('This name is not found')).toBeVisible()
+  await expect(row.getByText('192.168.1.50', { exact: true })).toBeVisible()
+  await page.getByRole('textbox', { name: 'Domain name' }).fill('Vault.Example.com')
+  await expect(row.getByText('Points to Vault for iCloud')).toBeVisible()
+  await row.getByRole('button', { name: 'Save' }).click()
+  await expect(page.getByText('The domain name is saved')).toBeVisible()
+  await expect(row).toContainText('vault.example.com')
+  await expect(page.getByRole('region', { name: 'Changes not applied yet' })).toHaveCount(0)
+  await expect(
+    page.getByText('Changes to vault.example.com the next time the container is created'),
+  ).toBeVisible()
+  await page.goto('./')
+  await expect(page.getByRole('link', { name: 'Open Vault for iCloud' })).toHaveAttribute(
+    'href',
+    'http://vault.example.com',
+  )
+  await expect(
+    page.getByText(
+      'The address uses the name you set; it points to Vault for iCloud (192.168.1.50).',
+    ),
+  ).toBeVisible()
 })

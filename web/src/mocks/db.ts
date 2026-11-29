@@ -129,6 +129,8 @@ export interface MockDb {
   mac: string
   /** DHCP: the address the router gave, since when, and the one before it until the page has shown it. */
   lease: { ip: string; since: number; moved: { from: string; at: number } | null } | null
+  /** What the NAS's resolver answers: a name's addresses, or `slow` for one that does not answer in time. */
+  dns: Record<string, string[] | 'slow'>
   folders: Record<string, string[]>
   freeBytes: Record<string, number>
   users: NasUser[]
@@ -159,6 +161,7 @@ export const defaultConfig: Config = {
     httpsPort: 8485,
     nasHttpPort: 8484,
     nasHttpsPort: 8485,
+    domain: '',
   },
   user: { name: 'photos', uid: 1001, gid: 100 },
 }
@@ -294,6 +297,7 @@ function container(version: string, startedAt: number): Container {
     restartCount: 0,
     version,
     image: imageDigest,
+    hostname: 'icloud-vault',
   }
 }
 
@@ -332,7 +336,7 @@ export const releases = {
 export function createDb(scenario: Scenario): MockDb {
   const now = Date.now()
   const base: MockDb = {
-    version: 3,
+    version: 4,
     speed: __MOCK_SPEED__,
     access: 'ok',
     manager: { version: '1.1.0', supportedImages: '>=1.0.0, <1.4.0' },
@@ -365,6 +369,13 @@ export function createDb(scenario: Scenario): MockDb {
     probeBroken: false,
     mac: mockMac,
     lease: null,
+    dns: {
+      'photos.example.com': ['192.168.1.20'],
+      'nas.example.com': ['192.168.1.20'],
+      'vault.example.com': ['192.168.1.50'],
+      'album.example.com': ['192.168.1.8'],
+      'slow.example.com': 'slow',
+    },
     folders: folderTree(),
     freeBytes: {
       '/share/Container': 2_540_000_000_000,
@@ -429,7 +440,7 @@ export function loadDb(fallback: Scenario): MockDb {
     const text = window.sessionStorage.getItem(storageKey)
     if (text) {
       const db = JSON.parse(text) as MockDb
-      if (db.version === 3) return db
+      if (db.version === 4) return db
     }
   } catch {
     // Start over below.

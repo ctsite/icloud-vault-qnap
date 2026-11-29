@@ -44,10 +44,20 @@ import {
   useNetworkChecks,
   type NetworkDraft,
 } from '@/features/network/draft'
+import { DomainField, DomainMore } from '@/features/network/domain'
+import { useDomainCheck } from '@/features/network/domain-check'
 import { NetworkChoice } from '@/features/network/network-fields'
 import { configFolderProblems, normalizeFolder } from '@/lib/folders'
 import { formatBytes } from '@/lib/format'
-import { addressText, interfaceOf, sharedPorts, websiteAddress } from '@/lib/network'
+import {
+  addressText,
+  domainProblem,
+  interfaceOf,
+  namedAddress,
+  normalizeDomain,
+  sharedPorts,
+  websiteAddress,
+} from '@/lib/network'
 
 type Step = 0 | 1 | 2
 
@@ -61,6 +71,7 @@ const fallbackNetwork: Network = {
   httpsPort: sharedPorts.https,
   nasHttpPort: sharedPorts.http,
   nasHttpsPort: sharedPorts.https,
+  domain: '',
 }
 
 function normalized(config: Config): Config {
@@ -106,6 +117,8 @@ export function Wizard() {
   const [creating, setCreating] = useState(false)
   /** Next was pressed while a check was still running: go on when it answers. */
   const [waiting, setWaiting] = useState(false)
+  /** "Have a domain of your own?" is open: its name is used (closed, none is). */
+  const [domainOpen, setDomainOpen] = useState(!!start?.network.domain)
   const headingRef = useRef<HTMLHeadingElement>(null)
   const browseReturn = useRef<HTMLElement | null>(null)
   const firstRender = useRef(true)
@@ -119,6 +132,10 @@ export function Wizard() {
       ? { ...typedDraft, iface: fallbackIface.iface }
       : typedDraft
   const checks = useNetworkChecks(draft, null, networks, { servicePorts: true })
+  const domainState = useDomainCheck(domainOpen ? draft.domain : '', {
+    mode: draft.mode,
+    ip: draft.mode === 'own' && draft.fixed ? draft.ip : '',
+  })
   const pageHost = window.location.hostname
 
   // Each step starts at its heading, for keyboards and screen readers.
@@ -134,10 +151,14 @@ export function Wizard() {
 
   if (!config) return null
 
-  const network = networkOf(draft)
+  const domainBad = domainOpen ? domainProblem(draft.domain) : null
+  const network = {
+    ...networkOf(draft),
+    domain: domainOpen && !domainBad ? normalizeDomain(draft.domain) : '',
+  }
   const iface = interfaceOf(networks, draft.iface)
   const address = websiteAddress(network, null, pageHost, iface)
-  const url = addressText(address)
+  const url = addressText(namedAddress(address, network.domain))
 
   // The notes under the folder fields: the rules' errors (once someone has gone on), then the manager's.
   const folderNotes: Record<string, FieldNote> = {}
@@ -188,7 +209,11 @@ export function Wizard() {
   }
 
   const serverNetwork = fieldsOf(serverFields, 'network')
-  const networkProblems = { ...checks.problems, ...serverNetwork }
+  const networkProblems: Record<string, Msg> = {
+    ...checks.problems,
+    ...(domainBad ? { 'network.domain': domainBad } : {}),
+    ...serverNetwork,
+  }
   const networkBlocked = Object.keys(networkProblems).length > 0
 
   const next = async () => {
@@ -243,6 +268,7 @@ export function Wizard() {
         setSubmitted(true)
         const fields = Object.keys(error.fields)
         setStep(fields.some((field) => field.startsWith('network')) ? 1 : 0)
+        if (fields.includes('network.domain')) setDomainOpen(true)
       } else if (error.code === 'busy' && typeof error.details.jobId === 'string') {
         navigate({ name: 'job', id: error.details.jobId })
       } else {
@@ -377,6 +403,18 @@ export function Wizard() {
                   updateDraft(installDefaults(draft, mode, service.defaults?.network ?? network))
                 }
               />
+              <DomainMore open={domainOpen} onToggle={() => setDomainOpen(!domainOpen)}>
+                <DomainField
+                  id="wizard-domain"
+                  value={draft.domain}
+                  onChange={(domain) => updateDraft({ ...draft, domain })}
+                  state={domainState}
+                  context="install"
+                  showErrors={submitted}
+                  error={serverNetwork['network.domain'] ?? null}
+                  mac={draft.mode === 'own' && !draft.fixed ? draft.mac : null}
+                />
+              </DomainMore>
             </div>
             <div className={side}>
               <AddressPlate
@@ -385,6 +423,7 @@ export function Wizard() {
                 network={network}
                 iface={iface}
                 pageHost={pageHost}
+                name={network.domain}
               />
             </div>
           </div>
@@ -416,6 +455,7 @@ export function Wizard() {
               <Summary
                 config={config}
                 network={draft}
+                domain={network.domain}
                 networkName={iface?.name ?? draft.iface}
                 subnet={iface?.subnet ?? null}
                 version={service.image?.version ?? ''}
@@ -435,6 +475,7 @@ export function Wizard() {
                 network={network}
                 iface={iface}
                 pageHost={pageHost}
+                name={network.domain}
               />
               <AfterInstall config={config} network={draft} />
             </div>
@@ -496,6 +537,7 @@ export function Wizard() {
 function Summary({
   config,
   network,
+  domain,
   networkName,
   subnet,
   version,
@@ -504,6 +546,7 @@ function Summary({
 }: {
   config: Config
   network: NetworkDraft
+  domain: string
   networkName: string
   subnet: string | null
   version: string
@@ -557,6 +600,20 @@ function Summary({
         <span>{line}</span>
         <span className="text-cap text-muted-foreground">{sub}</span>
       </SummaryRow>
+      {domain ? (
+        <SummaryRow
+          term={t('Domain name')}
+          onEdit={() => onEdit(1)}
+          editLabel={t('Edit the domain name')}
+        >
+          <span className="font-mono text-[13.5px] [overflow-wrap:anywhere]">{domain}</span>
+          <span className="text-cap text-muted-foreground">
+            {t(
+              'This page opens the website with this name; it is pointed in the DNS or the router',
+            )}
+          </span>
+        </SummaryRow>
+      ) : null}
       <SummaryRow term={t('Folders')} onEdit={() => onEdit(0)} editLabel={t('Edit the folders')}>
         <dl className="m-0 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-0.5">
           {folderRows.map(([name, path], index) => (

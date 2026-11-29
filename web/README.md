@@ -41,7 +41,9 @@ Tweaks (`src/mocks/tweaks.ts`) change the updates (`up-to-date`,
 `never-checked`), the container (`stopped`, `exited`, `starting`,
 `unhealthy`, `restarting`), the network (`own-fixed`, `own-dhcp`, `moved`
 for an address the router changed, `mapped`, `no-networks`, `probe-broken`,
-`port-8090-taken`) and the folders (`more-folders`), hold a job at one
+`port-8090-taken`), the domain name (`domain`, pointing at the website;
+`domain-elsewhere`, `domain-missing`, `domain-slow` for a resolver that does
+not answer, `domain-long`) and the folders (`more-folders`), hold a job at one
 moment for a screenshot
 (`job-upgrading`, `job-upgrade-done`, `job-rolled-back`, `job-package-upgrading`,
 `job-installing`, `job-install-dhcp`, `job-applying`, `job-apply-done`,

@@ -30,6 +30,7 @@ import type {
   Msg,
   Ports,
 } from '@/api/types'
+import { hostnameFor } from '@/lib/network'
 
 const s = 1000
 
@@ -1099,6 +1100,7 @@ function finish(db: MockDb, job: MockJob, at: number): void {
       if (ok && job.to) {
         db.container.version = job.to
         db.container.image = releases.service.image
+        db.container.hostname = hostnameFor(db.config?.network.domain ?? '')
         db.updates.service = { current: job.to, available: null }
         job.result = { version: job.to, restartedAt: iso(at), downtimeSeconds: totalSeconds - 38 }
       }
@@ -1144,6 +1146,7 @@ function finish(db: MockDb, job: MockJob, at: number): void {
         restartCount: 0,
         version: db.defaultImage.version,
         image: `ghcr.io/ctsite/icloud-vault:${db.defaultImage.version}`,
+        hostname: hostnameFor(job.config.network.domain),
       }
       db.logs = serviceLog(
         at,
@@ -1162,11 +1165,17 @@ function finish(db: MockDb, job: MockJob, at: number): void {
       db.container.status = 'running'
       db.container.startedAt = iso(at)
       if (!ok || !db.config) return
-      const next =
+      const asked =
         job.kind === 'ports' && job.ports ? portsApplied(db.config, job.ports.to) : job.config
-      if (!next) return
+      if (!asked) return
+      // The new container takes the domain name in effect as its host name.
+      const next: Config = {
+        ...asked,
+        network: { ...asked.network, domain: db.config.network.domain },
+      }
       const changed = changesOf(db.config, next)
       db.config = copy(next)
+      db.container.hostname = hostnameFor(next.network.domain)
       for (const path of [
         next.folders.data,
         next.folders.cache,

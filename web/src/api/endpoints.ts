@@ -1,6 +1,8 @@
 import { api } from './client'
 import type {
   Config,
+  DomainCheck,
+  DomainTarget,
   FolderListing,
   FolderNotes,
   IpCheck,
@@ -32,6 +34,7 @@ export const endpoints = {
     }),
   install: (config: Config) => api.post<Started>('/service', { config }),
   apply: (config: Config) => api.put<Started>('/service/config', { config }),
+  saveDomain: (domain: string) => api.put<{ domain: string }>('/service/domain', { domain }),
   start: () => api.post<Started>('/service/start'),
   stop: () => api.post<Started>('/service/stop'),
   restart: () => api.post<Started>('/service/restart'),
@@ -55,6 +58,8 @@ export const endpoints = {
     api.get<{ networks: NetworkInterface[] }>('/networks', { signal }),
   checkIp: (iface: string, ip: string, signal?: AbortSignal) =>
     api.post<IpCheck>('/check/ip', { iface, ip }, { signal }),
+  checkDomain: (domain: string, target: DomainTarget | null, host: string, signal?: AbortSignal) =>
+    api.post<DomainCheck>('/check/domain', { domain, ...target, host }, { signal }),
   mapping: (httpPort: number, httpsPort: number, signal?: AbortSignal) =>
     api.get<Mapping>('/network/mapping', { query: { httpPort, httpsPort }, signal }),
   addressSeen: () => api.post<Record<string, never>>('/service/address/seen'),

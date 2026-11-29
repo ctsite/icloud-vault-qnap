@@ -113,6 +113,58 @@ export function addressText(a: WebsiteAddress): string | null {
   return `${a.scheme}${a.host}${a.port === null ? '' : `:${a.port}`}`
 }
 
+/** The longest domain name (RFC 1123), and the longest host name Linux gives a container. */
+export const maxDomain = 253
+const maxHostname = 64
+/** The container's host name when there is no domain name it can take. */
+export const containerName = 'icloud-vault'
+
+/** A domain name as it is kept: without spaces around it or a dot at its end, in lower case. */
+export function normalizeDomain(text: string): string {
+  return text.trim().replace(/\.+$/, '').toLowerCase()
+}
+
+/**
+ * What is wrong with a domain name as typed (the manager's rules, docs/api.md
+ * `network.domain`); null for a good one and for none.
+ */
+export function domainProblem(text: string): Msg | null {
+  const name = normalizeDomain(text)
+  if (!name) return null
+  if (name.length > maxDomain) return { key: msg('The name is too long: 253 characters at most.') }
+  const letters: Msg = {
+    key: msg(
+      'The name can only use letters, digits, hyphens and dots, for example photos.example.com.',
+    ),
+  }
+  if (!/^[a-z0-9.-]+$/.test(name)) return letters
+  if (!name.includes('.')) {
+    return {
+      key: msg('Enter the whole name, with at least one dot, for example photos.example.com.'),
+    }
+  }
+  const labels = name.split('.')
+  if (labels.every((label) => /^\d+$/.test(label))) {
+    return {
+      key: msg('This is an address, not a name. Enter a name, for example photos.example.com.'),
+    }
+  }
+  const good = (label: string) =>
+    label.length > 0 && label.length <= 63 && !label.startsWith('-') && !label.endsWith('-')
+  if (!labels.every(good) || /^\d+$/.test(labels[labels.length - 1] ?? '')) return letters
+  return null
+}
+
+/** The host name the next container gets: the domain name when Linux can take it, else `icloud-vault`. */
+export function hostnameFor(domain: string): string {
+  return domain && domain.length <= maxHostname && !domainProblem(domain) ? domain : containerName
+}
+
+/** The address this page opens the website with: by its domain name when there is one (the same port). */
+export function namedAddress(address: WebsiteAddress, domain: string): WebsiteAddress {
+  return domain ? { ...address, host: domain, prefix: null } : address
+}
+
 /** How long the website is away, by the network it has (or will have). */
 export type Downtime = 'restart' | 'apply' | 'upgrade'
 

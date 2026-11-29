@@ -179,6 +179,111 @@ export const screens: Screen[] = [
     },
   },
   {
+    name: 'status-name',
+    hash: '',
+    scenario: 'ready',
+    tweaks: ['own-fixed', 'domain'],
+    ready: async (page, tr) => {
+      await expect(page.getByRole('link', { name: tr('Open Vault for iCloud') })).toHaveAttribute(
+        'href',
+        'http://photos.example.com',
+      )
+      await expect(
+        page.getByText(
+          tr('The address uses the name you set; it points to Vault for iCloud ({address}).', {
+            address: '192.168.1.50',
+          }),
+        ),
+      ).toBeVisible()
+    },
+  },
+  {
+    name: 'status-name-elsewhere',
+    hash: '',
+    scenario: 'ready',
+    tweaks: ['domain-elsewhere'],
+    ready: async (page, tr) => {
+      await expect(page.getByRole('link', { name: tr('Open by the address') })).toHaveAttribute(
+        'href',
+        'http://127.0.0.1:8484',
+      )
+      await expect(page.getByRole('link', { name: tr('Open Vault for iCloud') })).toHaveAttribute(
+        'href',
+        'http://photos.example.com:8484',
+      )
+    },
+  },
+  {
+    name: 'status-name-missing',
+    hash: '',
+    scenario: 'ready',
+    tweaks: ['own-dhcp', 'domain-missing'],
+    ready: async (page, tr) => {
+      await expect(
+        page.getByText(
+          tr('Add an A record in the DNS or the router that points it to {address}.', {
+            address: '192.168.1.57',
+          }),
+          { exact: false },
+        ),
+      ).toBeVisible()
+    },
+  },
+  {
+    name: 'status-name-unchecked',
+    hash: '',
+    scenario: 'ready',
+    tweaks: ['domain-slow'],
+    ready: async (page, tr) => {
+      await expect(
+        page.getByText(
+          tr(
+            "The address uses the name you set, but the NAS's DNS did not answer just now, so whether it opens the website is not known.",
+          ),
+        ),
+      ).toBeVisible()
+    },
+  },
+  {
+    name: 'status-name-moved',
+    hash: '',
+    scenario: 'ready',
+    tweaks: ['moved', 'domain'],
+    ready: async (page, tr) => {
+      await expect(
+        page.getByText(
+          tr('The name {name} needs to point to the new address too.', {
+            name: 'photos.example.com',
+          }),
+          { exact: false },
+        ),
+      ).toBeVisible()
+    },
+  },
+  {
+    name: 'status-name-long',
+    hash: '',
+    scenario: 'ready',
+    tweaks: ['domain-long'],
+    ready: async (page, tr) => {
+      await expect(page.getByRole('link', { name: tr('Open Vault for iCloud') })).toHaveAttribute(
+        'href',
+        'http://family-photo-album.living-room-nas.home.example.com:8484',
+      )
+      await expect(page.getByText(tr('Looking the name up…'))).toHaveCount(0)
+    },
+  },
+  {
+    name: 'status-name-stopped',
+    hash: '',
+    scenario: 'ready',
+    tweaks: ['domain', 'stopped'],
+    ready: async (page, tr) => {
+      await expect(page.getByRole('button', { name: tr('Start'), exact: true })).toBeVisible()
+      await expect(page.getByText(tr('Once started, the website is here'))).toBeVisible()
+    },
+  },
+  {
     name: 'status-stop-confirm',
     hash: '',
     scenario: 'ready',
@@ -354,6 +459,80 @@ export const screens: Screen[] = [
       await expect(page.getByText(tr('No device is using this address right now'))).toBeVisible()
       await page.getByRole('button', { name: tr('Next') }).click()
       await expect(page.getByRole('button', { name: tr('Install and start') })).toBeVisible()
+    },
+  },
+  {
+    name: 'wizard-network-name',
+    hash: '',
+    scenario: 'fresh',
+    tweaks: [],
+    ready: async (page, tr) => {
+      await page.getByRole('button', { name: tr('Next') }).click()
+      await page.getByRole('radio', { name: tr('Use its own address') }).check()
+      await page.getByRole('radio', { name: tr('Fixed address') }).check()
+      await page.locator('input[id$="-ip"]').fill('192.168.1.50')
+      await page.getByRole('button', { name: tr('Have a domain of your own?') }).click()
+      await page.getByRole('textbox', { name: tr('Domain name') }).fill('vault.example.com')
+      await expect(page.getByText(tr('Points to Vault for iCloud'))).toBeVisible()
+      await expect(page.getByText(tr('No device is using this address right now'))).toBeVisible()
+    },
+  },
+  {
+    name: 'wizard-network-name-dhcp',
+    hash: '',
+    scenario: 'fresh',
+    tweaks: [],
+    ready: async (page, tr) => {
+      await page.getByRole('button', { name: tr('Next') }).click()
+      await page.getByRole('radio', { name: tr('Use its own address') }).check()
+      await page.getByRole('button', { name: tr('Have a domain of your own?') }).click()
+      await page.getByRole('textbox', { name: tr('Domain name') }).fill('album.example.com')
+      await expect(page.getByText(tr('This name is found'))).toBeVisible()
+    },
+  },
+  {
+    name: 'wizard-network-name-missing',
+    hash: '',
+    scenario: 'fresh',
+    tweaks: [],
+    ready: async (page, tr) => {
+      await page.getByRole('button', { name: tr('Next') }).click()
+      await page.getByRole('button', { name: tr('Have a domain of your own?') }).click()
+      await page.getByRole('textbox', { name: tr('Domain name') }).fill('family.example.com')
+      await expect(page.getByRole('button', { name: tr('Copy the record') })).toBeVisible()
+    },
+  },
+  {
+    name: 'wizard-network-name-error',
+    hash: '',
+    scenario: 'fresh',
+    tweaks: [],
+    ready: async (page, tr) => {
+      await page.getByRole('button', { name: tr('Next') }).click()
+      await page.getByRole('button', { name: tr('Have a domain of your own?') }).click()
+      await page.getByRole('textbox', { name: tr('Domain name') }).fill('photos')
+      await page.getByRole('button', { name: tr('Next') }).click()
+      await expect(page.getByRole('textbox', { name: tr('Domain name') })).toBeFocused()
+      await expect(
+        page.getByText(
+          tr('Enter the whole name, with at least one dot, for example photos.example.com.'),
+        ),
+      ).toBeVisible()
+    },
+  },
+  {
+    name: 'wizard-summary-name',
+    hash: '',
+    scenario: 'fresh',
+    tweaks: [],
+    ready: async (page, tr) => {
+      await page.getByRole('button', { name: tr('Next') }).click()
+      await page.getByRole('button', { name: tr('Have a domain of your own?') }).click()
+      await page.getByRole('textbox', { name: tr('Domain name') }).fill('photos.example.com')
+      await expect(page.getByText(tr('Points to Vault for iCloud'))).toBeVisible()
+      await page.getByRole('button', { name: tr('Next') }).click()
+      await expect(page.getByRole('button', { name: tr('Install and start') })).toBeVisible()
+      await expect(page.getByRole('button', { name: tr('Edit the domain name') })).toBeVisible()
     },
   },
   {
@@ -613,6 +792,77 @@ export const screens: Screen[] = [
     tweaks: ['own-dhcp', 'more-folders'],
     ready: async (page) => {
       await expect(page.getByText('/mnt/scan-inbox').first()).toBeVisible()
+    },
+  },
+  {
+    name: 'settings-name',
+    hash: '#/settings/domain',
+    scenario: 'ready',
+    tweaks: ['domain-elsewhere'],
+    ready: async (page, tr) => {
+      await expect(page.getByRole('textbox', { name: tr('Domain name') })).toHaveValue(
+        'photos.example.com',
+      )
+      await expect(page.getByText(tr('Points to another address'), { exact: true })).toBeVisible()
+      await expect(page.getByRole('button', { name: tr('Save') })).toBeVisible()
+    },
+  },
+  {
+    name: 'settings-name-missing',
+    hash: '#/settings/domain',
+    scenario: 'ready',
+    tweaks: ['domain-missing'],
+    ready: async (page, tr) => {
+      await expect(page.getByRole('button', { name: tr('Copy the record') })).toBeVisible()
+    },
+  },
+  {
+    name: 'settings-name-unchecked',
+    hash: '#/settings/domain',
+    scenario: 'ready',
+    tweaks: ['domain-slow'],
+    ready: async (page, tr) => {
+      await expect(page.getByText(tr("Couldn't look the name up"), { exact: true })).toBeVisible()
+      await expect(page.getByRole('button', { name: tr('Check again') })).toBeVisible()
+    },
+  },
+  {
+    name: 'settings-name-saved',
+    hash: '#/settings',
+    scenario: 'ready',
+    tweaks: ['domain'],
+    ready: async (page, tr) => {
+      await expect(page.getByText(tr('Points to Vault for iCloud'))).toBeVisible()
+      await expect(
+        page.getByText(
+          tr('Changes to {name} the next time the container is created', {
+            name: 'photos.example.com',
+          }),
+        ),
+      ).toBeVisible()
+    },
+  },
+  {
+    name: 'settings-name-error',
+    hash: '#/settings',
+    scenario: 'ready',
+    tweaks: [],
+    ready: async (page, tr) => {
+      await page
+        .getByRole('button', {
+          name: tr('{action}: {name}', { action: tr('Enter a name'), name: tr('Domain name') }),
+        })
+        .click()
+      await page.getByRole('textbox', { name: tr('Domain name') }).fill('photos_1.example.com')
+      await page.getByRole('button', { name: tr('Save') }).click()
+      await expect(page.getByRole('textbox', { name: tr('Domain name') })).toBeFocused()
+      await expect(
+        page.getByText(
+          tr(
+            'The name can only use letters, digits, hyphens and dots, for example photos.example.com.',
+          ),
+        ),
+      ).toBeVisible()
     },
   },
   {

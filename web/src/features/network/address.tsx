@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import type { Network, NetworkInterface } from '@/api/types'
 import { ProductMark } from '@/components/icons/product-mark'
 import { productName } from '@/i18n'
-import type { WebsiteAddress } from '@/lib/network'
+import { addressText, namedAddress, type WebsiteAddress } from '@/lib/network'
 import { cn } from '@/lib/utils'
 
 const sizes = {
@@ -49,7 +49,12 @@ export function AddressText({
           </span>
         </>
       )}
-      {address.port === null ? null : `:${address.port}`}
+      {address.port === null ? null : (
+        <>
+          {/* A long name wraps before its port, not inside it. */}
+          <wbr />:{address.port}
+        </>
+      )}
     </span>
   )
 }
@@ -156,7 +161,8 @@ function Node({
 /**
  * The address with its caption, the drawing and a sentence: what a network
  * choice means, beside the network fields, on the install's summary and in
- * the settings.
+ * the settings. With a domain name (`name`), the address is by the name and
+ * a line under it says where the website is by its address.
  */
 export function AddressPlate({
   caption,
@@ -165,6 +171,7 @@ export function AddressPlate({
   iface,
   pageHost,
   note,
+  name = '',
 }: {
   caption: string
   address: WebsiteAddress
@@ -173,21 +180,31 @@ export function AddressPlate({
   pageHost: string
   /** A sentence instead of the drawing's (what changes in the settings). */
   note?: string
+  name?: string
 }) {
   const { t } = useTranslation()
   const own = network.mode === 'own'
+  const url = addressText(address)
+  let under: string | null = null
+  if (name) {
+    under = url
+      ? t('The address opens it as well: {url}', { url })
+      : t(
+          'The router chooses the address; the status page shows it after the install. Point the name to it then.',
+        )
+  } else if (!address.host) {
+    under = t('The router chooses the address; the status page shows it after the install.')
+  }
   return (
     <figure className="m-0 flex flex-col gap-3.5 rounded-2xl border border-border bg-card p-5">
       <figcaption className="text-cap text-muted-foreground">{caption}</figcaption>
       <div className="flex flex-col gap-0.5">
         <p>
-          <AddressText address={address} size="md" />
+          <AddressText address={namedAddress(address, name)} size="md" />
         </p>
-        {address.host ? null : (
-          <p className="text-cap text-muted-foreground">
-            {t('The router chooses the address; the status page shows it after the install.')}
-          </p>
-        )}
+        {under ? (
+          <p className="text-cap [overflow-wrap:anywhere] text-muted-foreground">{under}</p>
+        ) : null}
       </div>
       <LanDiagram network={network} iface={iface} pageHost={pageHost} ownIp={address.host} />
       <p className="text-sm">

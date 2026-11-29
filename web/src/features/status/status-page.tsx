@@ -10,12 +10,14 @@ import { navigate } from '@/app/route'
 import { usePage } from '@/app/state'
 import {
   AlertCircleIcon,
+  CheckCircleIcon,
   ChevronRightIcon,
   CopyIcon,
   ExternalLinkIcon,
   PlayIcon,
   RetryIcon,
   StopIcon,
+  SyncIcon,
 } from '@/components/icons/icons'
 import { LogView } from '@/components/shell/log-view'
 import { Main } from '@/components/shell/header'
@@ -29,12 +31,19 @@ import { Pill } from '@/components/ui/status'
 import { toast } from '@/components/ui/toast'
 import { userLabel } from '@/features/config/checks'
 import { AddressText } from '@/features/network/address'
+import { useDomainCheck } from '@/features/network/domain-check'
 import { productName } from '@/i18n'
 import { busyLabel, containerStatusLabel, containerStatusTone, jobActivity } from '@/i18n/labels'
 import { copyText } from '@/lib/clipboard'
-import { formatBytes, formatDay, formatDuration, formatTime } from '@/lib/format'
+import { formatBytes, formatDay, formatDuration, formatTime, joinSentences } from '@/lib/format'
 import { useDocumentVisible, useNow } from '@/lib/hooks'
-import { addressText, downtime, websiteAddress } from '@/lib/network'
+import {
+  addressText,
+  downtime,
+  namedAddress,
+  websiteAddress,
+  type WebsiteAddress,
+} from '@/lib/network'
 
 /** The page once the container exists: where the website is, the setup code, updates, the settings and the latest log. */
 export function StatusPage() {
@@ -145,7 +154,10 @@ function StatusCard({
     window.location.hostname,
     address?.network ?? null,
   )
-  const url = addressText(site)
+  // With a domain name, the address and "Open" are by the name.
+  const domain = config.network.domain
+  const named = namedAddress(site, domain)
+  const url = addressText(named)
 
   const run = async (kind: 'start' | 'stop' | 'restart') => {
     setPending(kind)
@@ -200,7 +212,7 @@ function StatusCard({
             {stopped ? t('Once started, the website is here') : t('The website is here')}
           </p>
           <div className="flex flex-wrap items-center gap-2">
-            <AddressText address={site} tone={stopped ? 'off' : undefined} />
+            <AddressText address={named} tone={stopped ? 'off' : undefined} />
             {url ? (
               <Button
                 variant="ghost"
@@ -216,6 +228,7 @@ function StatusCard({
               </Button>
             ) : null}
           </div>
+          {domain && !stopped ? <NameState name={domain} site={site} /> : null}
           <p className="text-cap text-muted-foreground">{addressSentence(t, config, address)}</p>
         </div>
         {stopped ? (
@@ -290,6 +303,98 @@ function StatusCard({
   )
 }
 
+/**
+ * Where the domain name of the address points, as the NAS looks it up: a line
+ * when it is the website, else a warning with what to change and a way to
+ * open the website by its address meanwhile.
+ */
+function NameState({ name, site }: { name: string; site: WebsiteAddress }) {
+  const { t } = useTranslation()
+  const state = useDomainCheck(name, null)
+  if (state.state === 'checking') {
+    return (
+      <p className="flex items-start gap-1.5 text-cap text-muted-foreground">
+        <SyncIcon size={16} className="mt-0.5 flex-none" />
+        <span>{t('Looking the name up…')}</span>
+      </p>
+    )
+  }
+  if (state.state !== 'done') return null
+  const { check } = state
+  const want = check.expected[0] ?? ''
+  const at = check.resolves.join(', ')
+  if (check.state === 'here') {
+    const address = check.resolves.find((a) => check.expected.includes(a)) ?? want
+    return (
+      <p className="flex items-start gap-1.5 text-cap text-st-ok">
+        <CheckCircleIcon size={16} className="mt-0.5 flex-none" />
+        <span>
+          {t('The address uses the name you set; it points to Vault for iCloud ({address}).', {
+            address,
+          })}
+        </span>
+      </p>
+    )
+  }
+  let text: string
+  switch (check.state) {
+    case 'elsewhere':
+      text = joinSentences([
+        t(
+          "The address uses the name you set, but it points to {at} now, not to Vault for iCloud's {address}, so the address may not open the website.",
+          { at, address: want },
+        ),
+        t('Change it to point to {address} in the DNS or the router.', { address: want }),
+      ])
+      break
+    case 'missing':
+      text = joinSentences([
+        t(
+          'The address uses the name you set, but the name is not found now, so the address may not open the website.',
+        ),
+        want
+          ? t('Add an A record in the DNS or the router that points it to {address}.', {
+              address: want,
+            })
+          : null,
+      ])
+      break
+    case 'found':
+      text = t('The address uses the name you set; it points to {at} now.', { at })
+      break
+    default:
+      text = t(
+        "The address uses the name you set, but the NAS's DNS did not answer just now, so whether it opens the website is not known.",
+      )
+  }
+  const byAddress = addressText(site)
+  return (
+    <div className="flex max-w-[620px] items-start gap-1.5 text-cap text-st-warn">
+      <AlertCircleIcon size={16} className="mt-0.5 flex-none" />
+      <div className="flex min-w-0 flex-col gap-2">
+        <p>{text}</p>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => navigate({ name: 'settings', open: 'domain' })}
+          >
+            {t('Change the settings')}
+          </Button>
+          {byAddress ? (
+            <Button asChild variant="ghost" size="sm">
+              <a href={byAddress} target="_blank" rel="noopener noreferrer">
+                {t('Open by the address')}
+                <ExternalLinkIcon size={16} />
+              </a>
+            </Button>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  )
+}
+
 /** What is off, inside the card: a router that changed the address, a container that does not answer. */
 function StatusAlerts({
   container,
@@ -313,15 +418,22 @@ function StatusAlerts({
         <div className="flex min-w-0 flex-[1_1_380px] flex-col gap-1">
           <p className="font-semibold">{t('The router changed the address')}</p>
           <p className="text-sm">
-            {t(
-              'It was {old}; since {time} it is {new}. Bookmarks your family saved need the new address. To keep it from changing, use a fixed address, or reserve the address in your router for {mac}.',
-              {
-                old: address.moved.from,
-                time: formatTime(address.moved.at),
-                new: address.ip,
-                mac: config.network.mac,
-              },
-            )}
+            {joinSentences([
+              t(
+                'It was {old}; since {time} it is {new}. Bookmarks your family saved need the new address. To keep it from changing, use a fixed address, or reserve the address in your router for {mac}.',
+                {
+                  old: address.moved.from,
+                  time: formatTime(address.moved.at),
+                  new: address.ip,
+                  mac: config.network.mac,
+                },
+              ),
+              config.network.domain
+                ? t('The name {name} needs to point to the new address too.', {
+                    name: config.network.domain,
+                  })
+                : null,
+            ])}
           </p>
         </div>
         <div className="flex flex-wrap gap-2 self-center">
@@ -491,6 +603,13 @@ function CurrentSettings({ config, address }: { config: Config; address: Address
               </span>
             </>
           )}
+          {n.domain ? (
+            <span className="text-cap [overflow-wrap:anywhere] text-muted-foreground">
+              {t('The domain name is {name}; this page opens the website with it', {
+                name: n.domain,
+              })}
+            </span>
+          ) : null}
         </SettingsRow>
         <SettingsRow term={t('Folders')}>
           <dl className="m-0 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-0.5">

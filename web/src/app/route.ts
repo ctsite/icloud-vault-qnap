@@ -7,12 +7,13 @@ import { useSyncExternalStore } from 'react'
  *   #/                   status (or the install wizard when there is no container)
  *   #/settings           the settings, applied together
  *   #/settings/network   the settings with the website's address open
+ *   #/settings/domain    the settings with the domain name open
  *   #/log                the container's log
  *   #/jobs/<id>          a job's progress and result
  */
 export type Route =
   | { name: 'status' }
-  | { name: 'settings'; open?: 'network' }
+  | { name: 'settings'; open?: 'network' | 'domain' }
   | { name: 'log' }
   | { name: 'job'; id: string }
 
@@ -20,6 +21,7 @@ export function parseRoute(hash: string): Route {
   const path = hash.replace(/^#/, '')
   if (path === '/settings') return { name: 'settings' }
   if (path === '/settings/network') return { name: 'settings', open: 'network' }
+  if (path === '/settings/domain') return { name: 'settings', open: 'domain' }
   if (path === '/log') return { name: 'log' }
   const job = /^\/jobs\/([\w-]+)$/.exec(path)
   if (job?.[1]) return { name: 'job', id: job[1] }

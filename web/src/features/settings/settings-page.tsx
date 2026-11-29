@@ -39,6 +39,8 @@ import {
 } from '@/features/config/fields'
 import { browseTitle, pathOf, withPath, type BrowseTarget } from '@/features/folders/browse'
 import { AddressPlate, AddressText } from '@/features/network/address'
+import { DomainField, DomainShort, NamePlate } from '@/features/network/domain'
+import { useDomainCheck } from '@/features/network/domain-check'
 import { draftOf, networkOf, useNetworkChecks, type NetworkDraft } from '@/features/network/draft'
 import { NetworkChoice, PortMapping } from '@/features/network/network-fields'
 import { FolderBrowser } from '@/features/wizard/folder-browser'
@@ -49,22 +51,40 @@ import {
   maxPhotoFolders,
   nextPhotoMount,
 } from '@/lib/folders'
-import { addressText, downtime, interfaceOf, websiteAddress } from '@/lib/network'
+import { joinSentences } from '@/lib/format'
+import {
+  addressText,
+  domainProblem,
+  downtime,
+  hostnameFor,
+  interfaceOf,
+  namedAddress,
+  normalizeDomain,
+  websiteAddress,
+  type WebsiteAddress,
+} from '@/lib/network'
 import { cn } from '@/lib/utils'
 
 /** The rows of the settings that open an editor. */
 type RowId = string
 
 /** The settings: one row each, changes kept until "Apply the changes" creates the container again. */
-export function SettingsPage({ open: openOnArrival }: { open?: 'network' }) {
+export function SettingsPage({ open: openOnArrival }: { open?: 'network' | 'domain' }) {
   const { service } = usePage()
   const saved = service.config
   if (!saved) return null
-  // A container made again (applied elsewhere) starts the form afresh.
-  return <SettingsForm key={JSON.stringify(saved)} saved={saved} openOnArrival={openOnArrival} />
+  // A container made again (applied elsewhere) starts the form afresh; a domain name saved meanwhile does not.
+  const made = { ...saved, network: { ...saved.network, domain: '' } }
+  return <SettingsForm key={JSON.stringify(made)} saved={saved} openOnArrival={openOnArrival} />
 }
 
-function SettingsForm({ saved, openOnArrival }: { saved: Config; openOnArrival?: 'network' }) {
+function SettingsForm({
+  saved,
+  openOnArrival,
+}: {
+  saved: Config
+  openOnArrival?: 'network' | 'domain'
+}) {
   const { t } = useTranslation()
   const { service, refresh } = usePage()
   const [config, setConfig] = useState<Config>(saved)
@@ -77,7 +97,9 @@ function SettingsForm({ saved, openOnArrival }: { saved: Config; openOnArrival?:
         }
       : draftOf(saved.network),
   )
-  const [open, setOpen] = useState<Set<RowId>>(() => new Set(openOnArrival ? ['address'] : []))
+  const [open, setOpen] = useState<Set<RowId>>(
+    () => new Set(openOnArrival ? [openOnArrival === 'domain' ? 'domain' : 'address'] : []),
+  )
   const [browsing, setBrowsing] = useState<BrowseTarget | null>(null)
   const [submitted, setSubmitted] = useState(false)
   const [serverFields, setServerFields] = useState<Record<string, Msg>>({})
@@ -93,9 +115,11 @@ function SettingsForm({ saved, openOnArrival }: { saved: Config; openOnArrival?:
   const problems = useMemo(() => configFolderProblems(config), [config])
   const pageHost = window.location.hostname
 
-  // Back from the router-changed-the-address alert: the address editor is open and in view.
+  // Back from an alert of the status (the router changed the address, the name points elsewhere): its editor is open and in view.
   useEffect(() => {
-    if (openOnArrival) document.getElementById('row-address')?.scrollIntoView({ block: 'center' })
+    if (!openOnArrival) return
+    const row = openOnArrival === 'domain' ? 'row-domain' : 'row-address'
+    document.getElementById(row)?.scrollIntoView({ block: 'center' })
   }, [openOnArrival])
 
   const network = networkOf(draft)
@@ -279,9 +303,14 @@ function SettingsForm({ saved, openOnArrival }: { saved: Config; openOnArrival?:
         <div className="flex flex-col gap-1">
           <h1 className="text-xl">{t('Settings')}</h1>
           <p className="text-sm text-muted-foreground">
-            {t(
-              'Changes take effect when you press “Apply the changes”. Applying creates the container again with the new settings; the photos and data in the folders are not touched.',
-            )}
+            {joinSentences([
+              t(
+                'Changes take effect when you press “Apply the changes”. Applying creates the container again with the new settings; the photos and data in the folders are not touched.',
+              ),
+              t(
+                'Only “Domain name” is different: saving it takes effect at once, without creating the container again.',
+              ),
+            ])}
           </p>
         </div>
 
@@ -408,7 +437,7 @@ function SettingsForm({ saved, openOnArrival }: { saved: Config; openOnArrival?:
                 addressText(savedAddress) ? (
                   <Button asChild variant="secondary" size="sm">
                     <a
-                      href={addressText(savedAddress) ?? '#/'}
+                      href={addressText(namedAddress(savedAddress, s.domain)) ?? '#/'}
                       target="_blank"
                       rel="noopener noreferrer"
                     >
@@ -420,6 +449,12 @@ function SettingsForm({ saved, openOnArrival }: { saved: Config; openOnArrival?:
               }
             />
           )}
+          <DomainRow
+            open={open.has('domain')}
+            onToggle={(on) => toggle('domain', on)}
+            address={savedAddress}
+            mac={s.mode === 'own' && !s.ip ? s.mac : null}
+          />
         </Section>
 
         <Section title={t('Folders')}>
@@ -766,6 +801,152 @@ function SettingsForm({ saved, openOnArrival }: { saved: Config; openOnArrival?:
   )
 }
 
+/**
+ * The domain name the page opens the website with: saved at once, without
+ * creating the container again, so it is never one of the changes to apply.
+ */
+function DomainRow({
+  open,
+  onToggle,
+  address,
+  mac,
+}: {
+  open: boolean
+  onToggle: (on?: boolean) => void
+  /** Where the website is by its address now. */
+  address: WebsiteAddress
+  /** With an address from the router, its MAC address (a reservation keeps the name working). */
+  mac: string | null
+}) {
+  const { t } = useTranslation()
+  const { service, refresh } = usePage()
+  const saved = service.config?.network.domain ?? ''
+  const [text, setText] = useState(saved)
+  const [tried, setTried] = useState(false)
+  const [error, setError] = useState<Msg | null>(null)
+  const [saving, setSaving] = useState(false)
+  const state = useDomainCheck(open ? text : saved, null)
+  const typed = normalizeDomain(text)
+  const problem = domainProblem(text)
+
+  const save = async () => {
+    setTried(true)
+    if (problem) {
+      window.requestAnimationFrame(() => document.getElementById('settings-domain')?.focus())
+      return
+    }
+    if (typed === saved) {
+      onToggle(false)
+      return
+    }
+    setSaving(true)
+    setError(null)
+    try {
+      const answer = await endpoints.saveDomain(typed)
+      onToggle(false)
+      await refresh()
+      toast({
+        title: answer.domain ? t('The domain name is saved') : t('The domain name is removed'),
+      })
+    } catch (caught) {
+      if (!(caught instanceof ApiError)) throw caught
+      setError(caught.fields.domain ?? caught.msg)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Row
+      id="row-domain"
+      name={t('Domain name')}
+      open={open}
+      onEdit={() => {
+        if (!open) {
+          setText(saved)
+          setTried(false)
+          setError(null)
+        }
+        onToggle()
+      }}
+      editLabel={saved ? undefined : t('Enter a name')}
+      value={
+        saved ? (
+          <>
+            <span className="font-mono text-[13.5px] [overflow-wrap:anywhere]">{saved}</span>
+            {open ? null : <DomainShort state={state} />}
+            <span className="text-cap [overflow-wrap:anywhere] text-muted-foreground">
+              {t('This page opens the website at {url}.', {
+                url: addressText(namedAddress(address, saved)) ?? '',
+              })}
+            </span>
+          </>
+        ) : (
+          <>
+            <span className="text-muted-foreground">{t('None; the address is used')}</span>
+            <span className="text-cap text-muted-foreground">
+              {t(
+                'If you have a domain of your own, enter it, and the website opens with this name.',
+              )}
+            </span>
+          </>
+        )
+      }
+    >
+      <div className="flex flex-wrap items-start gap-x-6 gap-y-4">
+        <form
+          noValidate
+          aria-label={t('Domain name')}
+          className="flex min-w-0 flex-[1_1_480px] flex-col gap-3.5"
+          onSubmit={(event) => {
+            event.preventDefault()
+            void save()
+          }}
+        >
+          <p className="max-w-[620px] text-sm text-muted-foreground">
+            {joinSentences([
+              t(
+                'If you have a domain of your own, enter it, and the website opens with this name.',
+              ),
+              t(
+                "You point the name to the website's address in the DNS or the router yourself; this page only checks it.",
+              ),
+              t('Clear it to use no name.'),
+            ])}
+          </p>
+          <DomainField
+            id="settings-domain"
+            value={text}
+            onChange={(value) => {
+              setText(value)
+              setError(null)
+            }}
+            state={state}
+            context="settings"
+            showErrors={tried}
+            error={error}
+            mac={mac}
+          />
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2.5">
+            <Button type="submit" variant="secondary" disabled={saving}>
+              {t('Save')}
+            </Button>
+            <Button variant="ghost" onClick={() => onToggle(false)}>
+              {t('Cancel')}
+            </Button>
+            <span className="text-sm text-muted-foreground">
+              {t('Takes effect at once, without creating the container again.')}
+            </span>
+          </div>
+        </form>
+        <div className="flex max-w-full min-w-0 flex-[0_1_360px] flex-col">
+          <NamePlate address={address} name={problem ? '' : typed} />
+        </div>
+      </div>
+    </Row>
+  )
+}
+
 /** Whether the address stays where it is (the same network, the same own address). */
 function sameAddress(a: Network, b: Network): boolean {
   if (a.mode !== b.mode) return false
@@ -985,6 +1166,43 @@ function FolderRow({
   )
 }
 
+/** The container's host name: the domain name's, once the container is made again. */
+function HostnameRow() {
+  const { t } = useTranslation()
+  const { service } = usePage()
+  const domain = service.config?.network.domain ?? ''
+  const next = hostnameFor(domain)
+  const current = service.container?.hostname ?? ''
+  const now = current === '' ? next : current
+  return (
+    <div className="flex flex-wrap items-start gap-x-5 gap-y-1.5 border-b border-border px-4 py-4 md:flex-nowrap md:px-5">
+      <span className="flex flex-[0_0_152px] flex-col gap-1 text-sm font-semibold max-md:flex-[1_1_100%]">
+        <span>{t('Host name')}</span>
+        <span className="text-cap font-normal text-muted-foreground">
+          {t("The container's own computer name")}
+        </span>
+      </span>
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5 text-sm">
+        <span className="font-mono text-[13.5px] [overflow-wrap:anywhere]">{now}</span>
+        {now !== next ? (
+          <span className="[overflow-wrap:anywhere]">
+            {t('Changes to {name} the next time the container is created', { name: next })}
+          </span>
+        ) : null}
+        <span className="text-cap text-muted-foreground">
+          {domain
+            ? t(
+                'It follows the domain name. It changes when changes are applied, at an upgrade or a change of ports; the container is never created again just for it.',
+              )
+            : t(
+                'Once there is a domain name, it follows it; it changes the next time the container is created.',
+              )}
+        </span>
+      </span>
+    </div>
+  )
+}
+
 /** Removing the container: the folders stay. */
 function RemoveContainer() {
   const { t } = useTranslation()
@@ -1016,6 +1234,7 @@ function RemoveContainer() {
         {t('Container')}
       </h2>
       <Card className="flex flex-col">
+        <HostnameRow />
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2.5 px-4 py-4 md:flex-nowrap md:px-5">
           <span className="flex-[0_0_152px] text-sm font-semibold max-md:flex-[1_1_100%]">
             {t('Remove the container')}

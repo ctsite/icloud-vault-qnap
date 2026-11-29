@@ -47,6 +47,11 @@ export interface Network {
   /** The NAS's side of the mapping; null with an own address. */
   nasHttpPort: number | null
   nasHttpsPort: number | null
+  /**
+   * The domain name the page opens the website with ('' for none). Saved at
+   * once (`PUT /service/domain`), never applied with the rest.
+   */
+  domain: string
 }
 
 export interface Config {
@@ -101,6 +106,8 @@ export interface Container {
   restartCount: number
   version: string
   image: string
+  /** The container's host name now (the next one follows the domain name). */
+  hostname: string
 }
 
 export interface ImageInfo {
@@ -329,6 +336,27 @@ export interface IpCheck {
   msg: Msg
   mac: string | null
   name: string | null
+}
+
+/** What a DNS check says about a domain name (`POST /check/domain`). */
+export type DomainState = 'here' | 'elsewhere' | 'missing' | 'found' | 'unchecked'
+
+/** `POST /check/domain`. */
+export interface DomainCheck {
+  valid: boolean
+  /** null for a name that is not one (`msg` says why). */
+  state: DomainState | null
+  /** The name's IPv4 addresses. */
+  resolves: string[]
+  /** The website's addresses it was compared with, the one to point it at first; none before an address is known. */
+  expected: string[]
+  msg: Msg | null
+}
+
+/** The network a DNS check compares with; the container's when it is left out. */
+export interface DomainTarget {
+  mode: NetworkMode
+  ip: string
 }
 
 /** `GET /network/mapping`. */
