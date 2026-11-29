@@ -1,6 +1,6 @@
 [package]
 name = "icloud-vault-manager"
-version = "0.1.0"
+version = "0.1.1"
 description = "The manager of Vault for iCloud for QNAP: the QTS page's API, the service's upgrade protocol and the background jobs"
 edition.workspace = true
 license.workspace = true

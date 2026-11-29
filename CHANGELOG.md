@@ -6,7 +6,10 @@ service it installs has its versions in
 [its changelog](https://github.com/ctsite/icloud-vault/blob/main/CHANGELOG.md).
 Each section is also the release's notes on GitHub.
 
-## 0.1.1 - Unreleased
+## 0.1.1 - 2026-11-29
+
+The website can be opened by a domain name of your own, and new installs
+start with Vault for iCloud 0.1.3.
 
 ### Added
 

@@ -572,7 +572,7 @@ fn the_service_upgrades_through_the_protocol() {
     assert_eq!(env.service("0".repeat(64).as_str(), "GET", "/info", None).0, 401);
     let (status, v) = env.service(&token, "GET", "/info", None);
     assert_eq!(status, 200);
-    assert_eq!(v, json!({ "protocol": 1, "manager": "0.1.0", "supportedImages": ">=0.1.1, <0.2.0", "capabilities": ["ports"] }));
+    assert_eq!(v, json!({ "protocol": 1, "manager": env!("CARGO_PKG_VERSION"), "supportedImages": ">=0.1.1, <0.2.0", "capabilities": ["ports"] }));
 
     assert_eq!(order(&env, &token, "u1", "0.1.5", DIGEST_A).0, 202);
     // Only the project's images, by digest.
@@ -690,7 +690,7 @@ fn update_checks_keep_what_github_said() {
     let env = Env::new();
     let (_, v) = env.page("GET", "/updates", None);
     assert_eq!(v["data"]["checkedAt"], Value::Null);
-    assert_eq!(v["data"]["package"]["current"], "0.1.0");
+    assert_eq!(v["data"]["package"]["current"], env!("CARGO_PKG_VERSION"));
     {
         let mut s = env.github.state.lock().unwrap();
         s.etag = Some("\"e1\"".into());
