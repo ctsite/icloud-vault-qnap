@@ -6,6 +6,21 @@ service it installs has its versions in
 [its changelog](https://github.com/ctsite/icloud-vault/blob/main/CHANGELOG.md).
 Each section is also the release's notes on GitHub.
 
+## 0.1.1 - Unreleased
+
+### Added
+
+- A domain name for the website. With a domain of your own, enter a name of
+  it (`photos.example.com`) in the install's network step or under
+  Settings › Network, and the page shows and opens the website by that name.
+  The package checks where the name points, as the NAS looks it up, while
+  you type and on the status page: at Vault for iCloud, at another address
+  (and which one to point it to instead), or not found (with the A record to
+  add, ready to copy). The name is yours to point in your DNS or router; the
+  package never changes DNS. Saving it takes effect at once, without
+  creating the container again; the next time the container is made (applying
+  changes, an upgrade, a change of ports) it takes the name as its host name.
+
 ## 0.1.0 - 2026-11-28
 
 The first release: install and manage Vault for iCloud on QTS through
