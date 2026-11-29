@@ -572,7 +572,10 @@ fn the_service_upgrades_through_the_protocol() {
     assert_eq!(env.service("0".repeat(64).as_str(), "GET", "/info", None).0, 401);
     let (status, v) = env.service(&token, "GET", "/info", None);
     assert_eq!(status, 200);
-    assert_eq!(v, json!({ "protocol": 1, "manager": env!("CARGO_PKG_VERSION"), "supportedImages": ">=0.1.1, <0.2.0", "capabilities": ["ports"] }));
+    assert_eq!(
+        v,
+        json!({ "protocol": 1, "manager": env!("CARGO_PKG_VERSION"), "supportedImages": ">=0.1.1, <0.2.0", "capabilities": ["ports"] })
+    );
 
     assert_eq!(order(&env, &token, "u1", "0.1.5", DIGEST_A).0, 202);
     // Only the project's images, by digest.
