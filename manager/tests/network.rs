@@ -240,7 +240,7 @@ fn a_container_of_0_1_0_is_read_in_the_new_shape() {
     let (_, v) = env.page("GET", "/service", None);
     assert_eq!(
         v["data"]["config"]["network"],
-        json!({ "mode": "nas", "iface": "", "ip": "", "mac": "", "httpPort": 8484, "httpsPort": 8485, "nasHttpPort": 8484, "nasHttpsPort": 8485 })
+        json!({ "mode": "nas", "iface": "", "ip": "", "mac": "", "httpPort": 8484, "httpsPort": 8485, "nasHttpPort": 8484, "nasHttpsPort": 8485, "domain": "" })
     );
     assert_eq!(v["data"]["config"]["folders"]["certificates"], "");
     // An upgrade recreates it with both ports published.
@@ -252,6 +252,7 @@ fn a_container_of_0_1_0_is_read_in_the_new_shape() {
     assert_eq!(job["status"], "succeeded", "{job}");
     let body = env.docker.creates().last().unwrap().clone();
     assert_eq!(body["HostConfig"]["PortBindings"]["8485/tcp"], json!([{ "HostPort": "8485" }]));
+    assert_eq!(body["Hostname"], "icloud-vault", "a host name of its own, with the NAS's address too");
 }
 
 // ---------------------------------------------------------------------------------------------------------------

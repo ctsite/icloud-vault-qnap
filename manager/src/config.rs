@@ -25,6 +25,8 @@ pub const MAX_PORT: u16 = 65535;
 pub const SHARED_PORTS: (u16, u16) = (8484, 8485);
 /// Seconds the service gets to stop (`docker stop -t`), as the container's own stop timeout.
 pub const STOP_TIMEOUT: u32 = 60;
+/// The longest host name Linux gives a container.
+const MAX_HOSTNAME: usize = 64;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -97,6 +99,10 @@ pub struct Network {
     pub nas_http_port: Option<u16>,
     #[serde(default)]
     pub nas_https_port: Option<u16>,
+    /// The domain name the page opens the website with (`photos.example.com`); empty when there is none. It is saved
+    /// at once and never a reason to recreate the container; the next container made takes it as its host name.
+    #[serde(default)]
+    pub domain: String,
 }
 
 impl Network {
@@ -111,6 +117,7 @@ impl Network {
             https_port: https,
             nas_http_port: Some(http),
             nas_https_port: Some(https),
+            domain: String::new(),
         }
     }
 
@@ -370,6 +377,10 @@ pub fn validate(
         }
     }
     network_problems(&mut config.network, world, current.map(|c| &c.network), &mut problems);
+    config.network.domain = net::normalize_domain(&config.network.domain);
+    if let Some(m) = net::domain_problem(&config.network.domain) {
+        problems.insert("network.domain".into(), m);
+    }
     if config.network.own() || !config.network.mac.is_empty() {
         let mac = mac_for(world, &config.network.mac, remembered_mac);
         if config.network.own() && world.macs().contains(&mac) {
@@ -391,6 +402,16 @@ pub fn validate(
         }
     }
     if problems.is_empty() { Ok(config) } else { Err(ApiError::validation(problems)) }
+}
+
+/// The container's host name: its domain name when there is one Linux can take as a host name (64 characters at
+/// most), else `icloud-vault`.
+pub fn hostname_for(domain: &str) -> String {
+    if !domain.is_empty() && domain.len() <= MAX_HOSTNAME && net::domain_problem(domain).is_none() {
+        domain.to_string()
+    } else {
+        NAME.to_string()
+    }
 }
 
 /// The container paths of the photo folders: `/icloud`, `/icloud<n>` (2–99), each once.
@@ -506,6 +527,7 @@ pub fn create_body(m: &Make) -> Value {
         },
         "ExposedPorts": { http.clone(): {}, https.clone(): {} },
         "StopTimeout": STOP_TIMEOUT,
+        "Hostname": hostname_for(&n.domain),
     });
     match (n.mode, m.network) {
         (Mode::Own, Some(network)) => {
@@ -520,7 +542,6 @@ pub fn create_body(m: &Make) -> Value {
             let mut endpoints = serde_json::Map::new();
             endpoints.insert(network.to_string(), Value::Object(endpoint));
             body["NetworkingConfig"] = json!({ "EndpointsConfig": endpoints });
-            body["Hostname"] = json!(NAME);
         }
         _ => {
             let (nas_http, nas_https) = n.public_ports();
@@ -637,7 +658,7 @@ pub(crate) mod tests {
         let old = r#"{"folders":{"data":"/share/a/data","cache":"/share/a/cache","photos":[{"host":"/share/a/icloud","container":"/icloud"}]},"port":8500,"user":{"name":"photos","uid":1001,"gid":100}}"#;
         let c: Config = serde_json::from_str(old).unwrap();
         assert_eq!(c.network, Network::shared(8500, 8485));
-        assert_eq!((c.folders.certificates.as_str(), c.folders.extra.len()), ("", 0));
+        assert_eq!((c.folders.certificates.as_str(), c.folders.extra.len(), c.network.domain.as_str()), ("", 0, ""));
         let c: Config = serde_json::from_str(&old.replace("8500", "8485")).unwrap();
         assert_eq!((c.network.http_port, c.network.https_port), (8485, 8486));
         let back: Config = serde_json::from_value(serde_json::to_value(&c).unwrap()).unwrap();
@@ -646,7 +667,7 @@ pub(crate) mod tests {
         assert!(v.get("port").is_none());
         assert_eq!(
             v["network"],
-            json!({ "mode": "nas", "iface": "", "ip": "", "mac": "", "httpPort": 8484, "httpsPort": 8485, "nasHttpPort": 8484, "nasHttpsPort": 8485 })
+            json!({ "mode": "nas", "iface": "", "ip": "", "mac": "", "httpPort": 8484, "httpsPort": 8485, "nasHttpPort": 8484, "nasHttpsPort": 8485, "domain": "" })
         );
         let extra: ExtraFolder = serde_json::from_value(json!({ "host": "/share/a", "container": "/mnt/a" })).unwrap();
         assert!(extra.read_only, "read-only unless said otherwise");
@@ -710,6 +731,7 @@ pub(crate) mod tests {
             https_port: 443,
             nas_http_port: None,
             nas_https_port: None,
+            domain: String::new(),
         };
         let make = |c: &Config, net: &str| {
             create_body(&Make {
@@ -732,6 +754,40 @@ pub(crate) mod tests {
         c.network.ip = String::new();
         let body = make(&c, "qnet-dhcp-bond0-icv");
         assert_eq!(body["NetworkingConfig"]["EndpointsConfig"]["qnet-dhcp-bond0-icv"], json!({ "MacAddress": "02:42:5e:7a:21:0c" }));
+    }
+
+    #[test]
+    fn the_host_name_follows_the_domain_name() {
+        assert_eq!(hostname_for(""), "icloud-vault");
+        assert_eq!(hostname_for("photos.example.com"), "photos.example.com");
+        let long = format!("{}.example.com", "a".repeat(52));
+        assert_eq!(long.len(), 64);
+        assert_eq!(hostname_for(&long), long);
+        let longer = format!("{}.example.com", "a".repeat(53));
+        assert_eq!(hostname_for(&longer), "icloud-vault", "Linux takes 64 characters at most");
+        assert_eq!(hostname_for("not a name"), "icloud-vault");
+
+        let make = |c: &Config, network: Option<&str>| {
+            create_body(&Make { config: c, image: "i", token: "t", manager_url: "u", network, limits: None })
+        };
+        let mut c = cfg();
+        assert_eq!(make(&c, None)["Hostname"], "icloud-vault", "with the NAS's address too");
+        c.network.domain = "photos.example.com".into();
+        let body = make(&c, None);
+        assert_eq!(body["Hostname"], "photos.example.com");
+        let label: Config = serde_json::from_str(body["Labels"][LABEL_CONFIG].as_str().unwrap()).unwrap();
+        assert_eq!(label.network.domain, "photos.example.com", "the label keeps the name it was made with");
+        c.network.mode = Mode::Own;
+        c.network.iface = "bond0".into();
+        assert_eq!(make(&c, Some("qnet-dhcp-bond0-icv"))["Hostname"], "photos.example.com");
+    }
+
+    #[test]
+    fn a_domain_name_is_no_change() {
+        let a = cfg();
+        let mut b = cfg();
+        b.network.domain = "photos.example.com".into();
+        assert!(a.changes(&b).is_empty(), "saved at once, never applied");
     }
 
     #[test]
@@ -772,6 +828,7 @@ pub(crate) mod tests {
             https_port: 443,
             nas_http_port: Some(1),
             nas_https_port: Some(2),
+            domain: String::new(),
         }
     }
 

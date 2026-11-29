@@ -76,7 +76,7 @@ fn allowed(path: &str) -> Option<&'static [&'static str]> {
         | ["network", "mapping"]
         | ["nas", "users"] => &["GET"],
         ["service"] => &["GET", "POST", "DELETE"],
-        ["service", "config"] => &["PUT"],
+        ["service", "config"] | ["service", "domain"] => &["PUT"],
         ["service", "start"]
         | ["service", "stop"]
         | ["service", "restart"]
@@ -86,7 +86,8 @@ fn allowed(path: &str) -> Option<&'static [&'static str]> {
         | ["service", "address", "seen"]
         | ["check", "folders"]
         | ["check", "port"]
-        | ["check", "ip"] => &["POST"],
+        | ["check", "ip"]
+        | ["check", "domain"] => &["POST"],
         _ => return None,
     })
 }
@@ -116,6 +117,7 @@ pub fn route(req: &Req, store: &Store, user: &str) -> Result<Reply, ApiError> {
         }
         ("POST", ["service"]) => install(req, store, &d),
         ("PUT", ["service", "config"]) => apply(req, store, &d),
+        ("PUT", ["service", "domain"]) => save_domain(req, store, &d),
         ("POST", ["service", kind @ ("start" | "stop" | "restart")]) => simple(store, &d, kind),
         ("DELETE", ["service"]) => simple(store, &d, "remove"),
         ("GET", ["updates"]) => ok(updates::view(store, &current_version(&d))),
@@ -142,6 +144,7 @@ pub fn route(req: &Req, store: &Store, user: &str) -> Result<Reply, ApiError> {
             let (iface, ip) = (b["iface"].as_str().unwrap_or(""), b["ip"].as_str().unwrap_or(""));
             ok(service::check_ip(store, &d, iface, ip))
         }
+        ("POST", ["check", "domain"]) => ok(service::check_domain(&d, &req.json()?)?),
         ("GET", ["networks"]) => ok(json!({ "networks": net::interfaces() })),
         ("GET", ["network", "mapping"]) => {
             let port = |k: &str| req.query(k).and_then(|v| v.parse::<u16>().ok()).filter(|p| *p > 0).ok_or_else(ApiError::bad_request);
@@ -202,10 +205,12 @@ fn install(req: &Req, store: &Store, d: &Docker) -> Result<Reply, ApiError> {
 }
 
 fn apply(req: &Req, store: &Store, d: &Docker) -> Result<Reply, ApiError> {
-    let cfg = req.config()?;
+    let mut cfg = req.config()?;
     let Some(i) = managed(d, NAME)? else { return Err(conflict_none()) };
     let lock = jobs::lock_or_busy(store)?;
     let current = config::config_of(&i);
+    // The domain name is saved on its own (`PUT /service/domain`), never applied: the one in effect goes on.
+    cfg.network.domain = service::domain(store, current.as_ref());
     let live = service::Live::new(d);
     let mac = service::remembered_mac(store, &live);
     let cfg = config::validate(cfg, &live, current.as_ref(), Some(mac))?;
@@ -216,6 +221,21 @@ fn apply(req: &Req, store: &Store, d: &Docker) -> Result<Reply, ApiError> {
     job.address = cfg.network.dhcp();
     let jf = jobs::launch(store, lock, job)?;
     accepted(json!({ "jobId": jf.job.id }))
+}
+
+/// `PUT /service/domain`: saves the domain name the page opens the website with, at once, without a job. The next
+/// container made takes it as its host name.
+fn save_domain(req: &Req, store: &Store, d: &Docker) -> Result<Reply, ApiError> {
+    let Some(text) = req.json()?["domain"].as_str().map(str::to_string) else { return Err(ApiError::bad_request()) };
+    if managed(d, NAME)?.is_none() {
+        return Err(conflict_none());
+    }
+    let domain = net::normalize_domain(&text);
+    if let Some(m) = net::domain_problem(&domain) {
+        return Err(ApiError::field("domain", m));
+    }
+    service::save_domain(store, &domain).map_err(|e| ApiError::internal(&e.to_string()))?;
+    ok(json!({ "domain": domain }))
 }
 
 fn simple(store: &Store, d: &Docker, kind: &str) -> Result<Reply, ApiError> {
@@ -334,6 +354,8 @@ mod tests {
     fn known_paths_and_methods() {
         assert_eq!(allowed("/service"), Some(&["GET", "POST", "DELETE"][..]));
         assert_eq!(allowed("/service/config"), Some(&["PUT"][..]));
+        assert_eq!(allowed("/service/domain"), Some(&["PUT"][..]));
+        assert_eq!(allowed("/check/domain"), Some(&["POST"][..]));
         assert_eq!(allowed("/jobs/j1"), Some(&["GET"][..]));
         assert_eq!(allowed("/nope"), None);
         assert_eq!(allowed("/jobs/j1/x"), None);

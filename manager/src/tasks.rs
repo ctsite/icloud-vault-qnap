@@ -421,6 +421,8 @@ fn install(ctx: &mut Ctx, d: &Docker) -> Fin {
     };
     let url = service::manager_url(ctx.store, d, &n);
     let image = service::reference_string(&repo, &reference);
+    // The install's domain name is the one in effect from now on (none clears one a removed container had).
+    let _ = service::save_domain(ctx.store, &config.network.domain);
     let body = config::create_body(&Make {
         config: &config,
         image: &image,
@@ -616,8 +618,9 @@ fn rollback_step(r: &Replace) -> Step {
 }
 
 /// Recreates the container from `r`; the steps are `stop` (apply, ports), `create`, `address` (DHCP), `verify`,
-/// `cleanup`.
-fn replace(ctx: &mut Ctx, d: &Docker, old: Value, r: Replace) -> Fin {
+/// `cleanup`. The new container gets the domain name in effect now (its host name and label), whatever `r` had.
+fn replace(ctx: &mut Ctx, d: &Docker, old: Value, mut r: Replace) -> Fin {
+    r.config.network.domain = service::domain(ctx.store, config::config_of(&old).as_ref());
     let create_step = "create";
     let n = r.config.network.clone();
     let separate_stop = r.kind != "upgrade";
@@ -1083,8 +1086,10 @@ fn remove(ctx: &mut Ctx, d: &Docker) -> Fin {
         let _ = d.remove(prev["Id"].as_str().unwrap_or(""));
     }
     if let Some(c) = config::config_of(&i) {
-        service::set_previous(ctx.store, &c, "removed");
+        service::set_previous(ctx.store, &service::with_domain(ctx.store, c), "removed");
     }
+    // The settings kept for the next install carry the domain name.
+    ctx.store.remove("domain");
     service::forget_address(ctx.store);
     ctx.log(msg!("Removed the container {name}; the folders were kept", name = NAME));
     ctx.step("remove", "done");

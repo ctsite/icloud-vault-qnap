@@ -1,7 +1,8 @@
-//! The service's container as the page sees it: `GET /service`, its resource use, its log; the NAS around it (the
-//! ports, the addresses and MAC addresses of the other containers, the networks) and the checks that ask about it.
+//! The service's container as the page sees it: `GET /service`, its resource use, its log, the domain name the page
+//! opens it with; the NAS around it (the ports, the addresses and MAC addresses of the other containers, the networks)
+//! and the checks that ask about it.
 
-use crate::config::{self, Config, LABEL_MANAGED, NAME, PREVIOUS_NAME, World};
+use crate::config::{self, Config, LABEL_MANAGED, Mode, NAME, PREVIOUS_NAME, World};
 use crate::docker::{self, Docker, Listed};
 use crate::error::ApiError;
 use crate::msg::Msg;
@@ -12,6 +13,7 @@ use crate::util;
 use crate::{dbfile, jobs, sys};
 use serde_json::{Value, json};
 use std::cell::OnceCell;
+use std::net::Ipv4Addr;
 use std::time::Duration;
 
 pub const REPOSITORY: &str = "ghcr.io/ctsite/icloud-vault";
@@ -111,6 +113,7 @@ pub fn container_view(i: &Value) -> Value {
         "restartCount": i["RestartCount"].as_i64().unwrap_or(0),
         "version": version_of(i),
         "image": i["Config"]["Image"].as_str().unwrap_or(""),
+        "hostname": i["Config"]["Hostname"].as_str().unwrap_or(""),
     })
 }
 
@@ -146,7 +149,7 @@ pub fn view(store: &Store, d: &Docker) -> Result<Value, ApiError> {
     }
     let job = jobs::active(store).map(|j| json!(j));
     if let Some(i) = managed(d, NAME)? {
-        let config = config::config_of(&i);
+        let config = config::config_of(&i).map(|c| with_domain(store, c));
         let code = config.as_ref().and_then(|c| dbfile::setup_code(&sys::host(&c.folders.data)));
         let address = config.as_ref().map(|c| address_view(store, &i, c));
         return Ok(json!({
@@ -176,6 +179,27 @@ pub fn view(store: &Store, d: &Docker) -> Result<Value, ApiError> {
         "previousKind": if prev.is_some() { kind } else { None },
         "image": { "version": DEFAULT_IMAGE, "reference": reference_string(&repo, &reference), "sizeBytes": size.unwrap_or(0) },
     }))
+}
+
+/// The domain name the page opens the website with: the one saved last (`state/domain.json`, empty for none), else
+/// the one the container was made with (its label: a package installed again without its data folder).
+pub fn domain(store: &Store, made_with: Option<&Config>) -> String {
+    match store.read::<Value>("domain") {
+        Some(v) => net::normalize_domain(v["domain"].as_str().unwrap_or("")),
+        None => made_with.map(|c| c.network.domain.clone()).unwrap_or_default(),
+    }
+}
+
+/// Saves the domain name (empty: none); it takes effect at once, and the next container made takes it as its host
+/// name.
+pub fn save_domain(store: &Store, domain: &str) -> std::io::Result<()> {
+    store.write("domain", &json!({ "domain": domain }))
+}
+
+/// A container's config with the domain name in effect.
+pub fn with_domain(store: &Store, mut c: Config) -> Config {
+    c.network.domain = domain(store, Some(&c));
+    c
 }
 
 /// The MAC address an own address gets: made the first time it is asked for, then kept (`state/mac.json`), so the
@@ -433,6 +457,66 @@ pub fn check_ip(store: &Store, d: &Docker, iface: &str, ip: &str) -> Value {
         ),
         _ => answer(true, true, None, msg!("No device is using this address right now"), None, None),
     }
+}
+
+/// `POST /check/domain`: where `domain` points as the NAS looks it up, against the website's addresses. `mode` and `ip`
+/// are the network to compare with (the install's); without them, the container's. With the NAS's address every
+/// address of the NAS counts, `host` (the one the page was opened with) first when it is one of them.
+pub fn check_domain(d: &Docker, b: &Value) -> Result<Value, ApiError> {
+    let domain = net::normalize_domain(b["domain"].as_str().unwrap_or(""));
+    let problem = if domain.is_empty() {
+        Some(msg!("Enter the whole name, with at least one dot, for example photos.example.com."))
+    } else {
+        net::domain_problem(&domain)
+    };
+    if let Some(m) = problem {
+        return Ok(net::domain_refused(m));
+    }
+    let installed = managed(d, NAME)?;
+    let current = installed.as_ref().and_then(config::config_of);
+    let mode = match b["mode"].as_str() {
+        Some("nas") => Mode::Nas,
+        Some("own") => Mode::Own,
+        Some(_) => return Err(ApiError::bad_request()),
+        None => current.as_ref().map(|c| c.network.mode).unwrap_or(Mode::Nas),
+    };
+    let ip = match b["mode"].as_str() {
+        Some(_) => b["ip"].as_str().unwrap_or("").trim().to_string(),
+        None => current.as_ref().map(|c| c.network.ip.trim().to_string()).unwrap_or_default(),
+    };
+    let expected: Vec<Ipv4Addr> = match mode {
+        Mode::Nas => nas_addresses(b["host"].as_str().unwrap_or("")),
+        Mode::Own if !ip.is_empty() => {
+            vec![ip.parse().map_err(|_| ApiError::field("ip", msg!("An address looks like 192.168.1.50: four numbers from 0 to 255.")))?]
+        }
+        // An address from the router: the one the container has now, if it has one.
+        Mode::Own => installed
+            .as_ref()
+            .filter(|i| current.as_ref().is_some_and(|c| c.network.dhcp()) && i["State"]["Running"].as_bool() == Some(true))
+            .and_then(own_address)
+            .and_then(|a| a.parse().ok())
+            .into_iter()
+            .collect(),
+    };
+    Ok(net::domain_answer(&expected, &net::resolve(&domain, net::LOOKUP_LIMIT)))
+}
+
+/// The NAS's own addresses: on its networks (the default one first), then any other it has; `host` first when it is
+/// one of them.
+fn nas_addresses(host: &str) -> Vec<Ipv4Addr> {
+    let ifaces = net::interfaces();
+    let mut out: Vec<Ipv4Addr> = Vec::new();
+    let on_networks = ifaces.iter().filter(|i| i.default).chain(ifaces.iter().filter(|i| !i.default));
+    for a in on_networks.filter_map(|i| i.nas_address.as_deref()?.parse().ok()).chain(net::local_addresses()) {
+        if !out.contains(&a) {
+            out.push(a);
+        }
+    }
+    if let Some(at) = host.parse::<Ipv4Addr>().ok().and_then(|h| out.iter().position(|a| *a == h)) {
+        let h = out.remove(at);
+        out.insert(0, h);
+    }
+    out
 }
 
 /// The NAS as Docker and QTS see it now, asked at most once per request.

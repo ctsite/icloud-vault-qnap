@@ -1,6 +1,7 @@
 //! The NAS's networks, for a container with an address of its own on the home network: the interfaces Container
 //! Station's `qnetwork-tool` reports, IPv4 subnet maths, the `qnet` networks the container joins, the address checks,
-//! and where the service reaches this manager from inside its container.
+//! where the service reaches this manager from inside its container, and the domain name the page opens the website
+//! with (its rules, the container's host name, the DNS check).
 //!
 //! A container with its own address joins a `qnet` network on `system-docker`, bound to one interface of the NAS: one
 //! that is there already for the same interface (and, for a fixed address, the same subnet), or one this package
@@ -12,8 +13,9 @@ use crate::sys::{self, host};
 use crate::util;
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
+use std::sync::mpsc;
 use std::time::Duration;
 
 /// The label of the networks this package creates.
@@ -384,6 +386,154 @@ pub fn manager_url(
     format!("http://{host}:{port}/IcloudVault/api/service/v1")
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// The domain name
+
+/// The longest domain name (RFC 1123).
+pub const MAX_DOMAIN: usize = 253;
+/// How long a DNS check waits for the NAS's resolver.
+pub const LOOKUP_LIMIT: Duration = Duration::from_secs(2);
+
+/// A domain name as it is kept: without the spaces around it or a dot at its end, in lower case.
+pub fn normalize_domain(text: &str) -> String {
+    text.trim().trim_end_matches('.').to_ascii_lowercase()
+}
+
+/// What is wrong with a domain name (normalised); `None` for a good one, and for none (`""`). An RFC 1123 host name
+/// with at least one dot whose last part is not a number, at most 253 characters.
+pub fn domain_problem(d: &str) -> Option<Msg> {
+    if d.is_empty() {
+        return None;
+    }
+    if d.len() > MAX_DOMAIN {
+        return Some(msg!("The name is too long: 253 characters at most."));
+    }
+    let letters = || msg!("The name can only use letters, digits, hyphens and dots, for example photos.example.com.");
+    if !d.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-' || c == b'.') {
+        return Some(letters());
+    }
+    if !d.contains('.') {
+        return Some(msg!("Enter the whole name, with at least one dot, for example photos.example.com."));
+    }
+    if d.split('.').all(|l| !l.is_empty() && l.bytes().all(|c| c.is_ascii_digit())) {
+        return Some(msg!("This is an address, not a name. Enter a name, for example photos.example.com."));
+    }
+    let label = |l: &str| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-');
+    let last_is_number = d.rsplit('.').next().is_some_and(|l| l.bytes().all(|c| c.is_ascii_digit()));
+    if !d.split('.').all(label) || last_is_number {
+        return Some(letters());
+    }
+    None
+}
+
+/// What the NAS's resolver said about a name.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Lookup {
+    /// Its IPv4 addresses; none when the name has no address (or the resolver does not know it).
+    Found(Vec<Ipv4Addr>),
+    /// The resolver did not answer within the limit.
+    TimedOut,
+}
+
+/// Looks `name` up with the NAS's resolver, giving up after `limit`. The tests' resolver (`ICVQ_TEST_DNS`) stands in
+/// for it in debug builds.
+pub fn resolve(name: &str, limit: Duration) -> Lookup {
+    let name = name.to_string();
+    match util::test_env("ICVQ_TEST_DNS") {
+        Some(table) => resolve_with(limit, move || stand_in(&table, &name)),
+        None => resolve_with(limit, move || system_lookup(&name)),
+    }
+}
+
+/// Runs `lookup` on a thread of its own and waits for it at most `limit`, so a slow resolver never holds the request
+/// (the thread ends with the program).
+pub fn resolve_with(limit: Duration, lookup: impl FnOnce() -> Vec<Ipv4Addr> + Send + 'static) -> Lookup {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(lookup());
+    });
+    match rx.recv_timeout(limit) {
+        Ok(mut v) => {
+            v.sort();
+            v.dedup();
+            Lookup::Found(v)
+        }
+        Err(_) => Lookup::TimedOut,
+    }
+}
+
+fn system_lookup(name: &str) -> Vec<Ipv4Addr> {
+    (name, 0u16)
+        .to_socket_addrs()
+        .map(|it| {
+            it.filter_map(|a| match a {
+                SocketAddr::V4(v4) => Some(*v4.ip()),
+                SocketAddr::V6(_) => None,
+            })
+            .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The tests' resolver: a JSON file of names and their addresses (`{"photos.example.com": ["192.168.1.20"]}`); a
+/// name that is `"slow"` never answers in time, any other is not found.
+fn stand_in(file: &str, name: &str) -> Vec<Ipv4Addr> {
+    let table: Value = std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    match &table[name] {
+        Value::String(s) if s == "slow" => {
+            std::thread::sleep(Duration::from_secs(30));
+            Vec::new()
+        }
+        Value::Array(a) => a.iter().filter_map(|v| v.as_str()?.parse().ok()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The NAS's own IPv4 addresses in a `/proc/net/fib_trie` (the entries marked `/32 host LOCAL`), without loopback
+/// and link-local ones.
+pub fn local_addresses_in(fib_trie: &str) -> Vec<Ipv4Addr> {
+    let mut out = Vec::new();
+    let mut last: Option<Ipv4Addr> = None;
+    for line in fib_trie.lines() {
+        let t = line.trim_start_matches([' ', '|', '+', '-']).trim();
+        if let Ok(a) = t.parse::<Ipv4Addr>() {
+            last = Some(a);
+        } else if t.starts_with("/32 host LOCAL")
+            && let Some(a) = last
+            && !a.is_loopback()
+            && !a.is_link_local()
+            && !out.contains(&a)
+        {
+            out.push(a);
+        }
+    }
+    out
+}
+
+/// The NAS's own IPv4 addresses, on every interface.
+pub fn local_addresses() -> Vec<Ipv4Addr> {
+    std::fs::read_to_string(host("/proc/net/fib_trie")).map(|t| local_addresses_in(&t)).unwrap_or_default()
+}
+
+/// The answer of `POST /check/domain`: what `lookup` found, against the addresses the website has (`expected`, the
+/// first one being the one to point the name at; none when it has no address yet).
+pub fn domain_answer(expected: &[Ipv4Addr], lookup: &Lookup) -> Value {
+    let text = |v: &[Ipv4Addr]| v.iter().map(Ipv4Addr::to_string).collect::<Vec<_>>();
+    let (state, resolves): (&str, &[Ipv4Addr]) = match lookup {
+        Lookup::TimedOut => ("unchecked", &[]),
+        Lookup::Found(v) if v.is_empty() => ("missing", &[]),
+        Lookup::Found(v) if expected.is_empty() => ("found", v),
+        Lookup::Found(v) if v.iter().any(|a| expected.contains(a)) => ("here", v),
+        Lookup::Found(v) => ("elsewhere", v),
+    };
+    json!({ "valid": true, "state": state, "resolves": text(resolves), "expected": text(expected), "msg": null })
+}
+
+/// The answer of `POST /check/domain` for a name that is not one.
+pub fn domain_refused(problem: Msg) -> Value {
+    json!({ "valid": false, "state": null, "resolves": [], "expected": [], "msg": problem })
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -530,6 +680,118 @@ pub(crate) mod tests {
         assert_eq!(name, "qnet-static-bond0-icv");
         assert_eq!(body["IPAM"]["Config"], json!([{ "Subnet": "192.168.1.0/24", "Gateway": "192.168.1.1" }]));
         assert_eq!(body["Labels"][LABEL_CREATED], "1");
+    }
+
+    #[test]
+    fn domain_names() {
+        assert_eq!(normalize_domain("  Photos.Example.COM. "), "photos.example.com");
+        assert_eq!(domain_problem(""), None, "none");
+        let longest_label = format!("{}.com", "a".repeat(63));
+        for good in ["photos.example.com", "a.b", "my-nas.local", "x1.example.co.uk", &longest_label] {
+            assert_eq!(domain_problem(good), None, "{good}");
+        }
+        let key = |d: &str| domain_problem(d).map(|m| m.key).unwrap_or_default();
+        let letters = "The name can only use letters, digits, hyphens and dots, for example photos.example.com.";
+        let too_long_label = format!("{}.com", "a".repeat(64));
+        for bad in [
+            "photos_1.example.com",
+            "photos example.com",
+            "fotos.ex\u{e4}mple.com",
+            "-photos.example.com",
+            "photos-.example.com",
+            "photos..example.com",
+            ".example.com",
+            "photos.123",
+            &too_long_label,
+        ] {
+            assert_eq!(key(bad), letters, "{bad}");
+        }
+        assert_eq!(key("photos"), "Enter the whole name, with at least one dot, for example photos.example.com.");
+        assert_eq!(key("192.168.1.50"), "This is an address, not a name. Enter a name, for example photos.example.com.");
+        let long = format!("{}.example.com", ["a".repeat(60), "b".repeat(60), "c".repeat(60), "d".repeat(60)].join("."));
+        assert!(long.len() > MAX_DOMAIN);
+        assert_eq!(key(&long), "The name is too long: 253 characters at most.");
+        let longest = format!("{}.{}.{}.{}", "a".repeat(63), "b".repeat(63), "c".repeat(63), "d".repeat(61));
+        assert_eq!((longest.len(), domain_problem(&longest)), (MAX_DOMAIN, None));
+    }
+
+    #[test]
+    fn looks_names_up_without_waiting_for_a_slow_resolver() {
+        let a = Ipv4Addr::new(192, 168, 1, 20);
+        let b = Ipv4Addr::new(192, 168, 1, 8);
+        assert_eq!(resolve_with(Duration::from_secs(5), move || vec![b, a, a]), Lookup::Found(vec![b, a]));
+        assert_eq!(resolve_with(Duration::from_secs(5), Vec::new), Lookup::Found(vec![]));
+        let began = std::time::Instant::now();
+        let slow = resolve_with(Duration::from_millis(100), move || {
+            std::thread::sleep(Duration::from_secs(3));
+            vec![a]
+        });
+        assert_eq!(slow, Lookup::TimedOut);
+        assert!(began.elapsed() < Duration::from_secs(2), "it did not wait for the resolver");
+    }
+
+    #[test]
+    fn the_tests_resolver_reads_its_table() {
+        let file = std::env::temp_dir().join(format!("icvq-dns-{}.json", std::process::id()));
+        std::fs::write(&file, r#"{"photos.example.com": ["192.168.1.20", "nonsense"], "slow.example.com": "slow"}"#).unwrap();
+        let f = file.display().to_string();
+        assert_eq!(stand_in(&f, "photos.example.com"), vec![Ipv4Addr::new(192, 168, 1, 20)]);
+        assert!(stand_in(&f, "other.example.com").is_empty());
+        let _ = std::fs::remove_file(&file);
+        assert!(stand_in(&f, "photos.example.com").is_empty(), "no table: nothing is found");
+    }
+
+    #[test]
+    fn finds_the_nas_addresses() {
+        let fib = "Main:
+  +-- 0.0.0.0/0 3 0 5
+     |-- 0.0.0.0
+        /0 universe UNICAST
+     +-- 127.0.0.0/8 2 0 2
+        +-- 127.0.0.0/31 1 0 0
+           |-- 127.0.0.0
+              /32 link BROADCAST
+              /8 host LOCAL
+           |-- 127.0.0.1
+              /32 host LOCAL
+     +-- 192.168.1.0/24 2 0 1
+        |-- 192.168.1.0
+           /32 link BROADCAST
+           /24 link UNICAST
+        |-- 192.168.1.20
+           /32 host LOCAL
+        |-- 192.168.1.255
+           /32 link BROADCAST
+     |-- 169.254.1.2
+        /32 host LOCAL
+Local:
+     |-- 10.0.0.2
+        /32 host LOCAL
+     |-- 192.168.1.20
+        /32 host LOCAL
+";
+        assert_eq!(local_addresses_in(fib), vec![Ipv4Addr::new(192, 168, 1, 20), Ipv4Addr::new(10, 0, 0, 2)]);
+        assert!(local_addresses_in("").is_empty());
+    }
+
+    #[test]
+    fn answers_a_dns_check() {
+        let here = Ipv4Addr::new(192, 168, 1, 20);
+        let other = Ipv4Addr::new(192, 168, 1, 8);
+        let state = |expected: &[Ipv4Addr], l: Lookup| domain_answer(expected, &l)["state"].as_str().unwrap().to_string();
+        assert_eq!(state(&[here], Lookup::Found(vec![other, here])), "here");
+        assert_eq!(state(&[here], Lookup::Found(vec![other])), "elsewhere");
+        assert_eq!(state(&[here], Lookup::Found(vec![])), "missing");
+        assert_eq!(state(&[], Lookup::Found(vec![])), "missing");
+        assert_eq!(state(&[], Lookup::Found(vec![other])), "found", "no address to compare with");
+        assert_eq!(state(&[here], Lookup::TimedOut), "unchecked");
+        let v = domain_answer(&[here, Ipv4Addr::new(10, 0, 0, 2)], &Lookup::Found(vec![other]));
+        assert_eq!(
+            v,
+            json!({ "valid": true, "state": "elsewhere", "resolves": ["192.168.1.8"], "expected": ["192.168.1.20", "10.0.0.2"], "msg": null })
+        );
+        let refused = domain_refused(domain_problem("photos").unwrap());
+        assert_eq!((refused["valid"].as_bool(), refused["state"].clone()), (Some(false), Value::Null));
     }
 
     #[test]

@@ -363,7 +363,9 @@ impl DockerState {
             "Id": c.id,
             "Name": format!("/{}", c.name),
             "Image": format!("sha256:{}", c.image.len()),
-            "Config": { "Image": c.image, "Env": c.body["Env"], "Labels": labels, "Tty": false },
+            // Docker names a container without a host name after its id.
+            "Config": { "Image": c.image, "Env": c.body["Env"], "Labels": labels, "Tty": false,
+                        "Hostname": c.body["Hostname"].as_str().map(str::to_string).unwrap_or_else(|| c.id.chars().take(12).collect()) },
             "HostConfig": host,
             "NetworkSettings": { "Networks": c.endpoint() },
             "RestartCount": c.restart_count,
@@ -912,6 +914,12 @@ impl Env {
    1: 00000000:2328 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 22222 1 0000000000000000 100 0 0 10 0\n";
         std::fs::write(root.join("proc/net/tcp"), tcp).unwrap();
         std::fs::write(root.join("proc/meminfo"), "MemTotal: 32000000 kB\nMemAvailable: 180000 kB\n").unwrap();
+        // The NAS's own addresses: one on the home network, one on a second network, and loopback.
+        std::fs::write(
+            root.join("proc/net/fib_trie"),
+            "Local:\n  +-- 0.0.0.0/0 3 0 4\n     |-- 10.0.0.2\n        /32 host LOCAL\n     |-- 127.0.0.1\n        /32 host LOCAL\n     |-- 192.168.1.20\n        /32 host LOCAL\n",
+        )
+        .unwrap();
         let data = dir.join("data");
         let docker = FakeDocker::start(&dir, &root);
         let qts = FakeQts::start();
@@ -943,6 +951,8 @@ impl Env {
             ("ICVQ_TEST_ADDRESS_LIMIT".into(), "2".into()),
             ("ICVQ_TEST_PROCEED_LIMIT".into(), "3".into()),
             ("ICVQ_HOSTNAME".into(), "NAS".into()),
+            // No test asks the real DNS: the names are those of `dns()`.
+            ("ICVQ_TEST_DNS".into(), self.dir.join("dns.json").display().to_string()),
         ];
         v.extend(self.vars.lock().unwrap().iter().cloned());
         v
@@ -991,6 +1001,11 @@ impl Env {
         std::fs::write(&tool, script).unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// What the NAS's resolver answers: names and their addresses, or `"slow"` for one that never answers in time.
+    pub fn dns(&self, table: Value) {
+        std::fs::write(self.dir.join("dns.json"), table.to_string()).unwrap();
     }
 
     /// A device on the home network answers at `ip`.

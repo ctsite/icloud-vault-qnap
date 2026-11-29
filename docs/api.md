@@ -116,7 +116,8 @@ produces for people is a **Msg**:
 `folders.cache`, `folders.photos.1.host`, `folders.certificates`,
 `folders.extra.0.host`, `folders.extra.0.container`, `network.iface`,
 `network.ip`, `network.httpPort`, `network.httpsPort`,
-`network.nasHttpPort`, `network.nasHttpsPort`.
+`network.nasHttpPort`, `network.nasHttpsPort`, `network.domain`; and `domain`
+(`PUT /service/domain`), `ip` (`POST /check/domain`).
 
 The page treats `401`, `403 admin_required`, `503 docker_unavailable` and
 `503 qts_unavailable` as page-wide states (it replaces the page with an
@@ -141,7 +142,8 @@ was.
   },
   "network": {
     "mode": "nas", "iface": "bond0", "ip": "", "mac": "02:42:5e:7a:21:0c",
-    "httpPort": 8484, "httpsPort": 8485, "nasHttpPort": 8484, "nasHttpsPort": 8485
+    "httpPort": 8484, "httpsPort": 8485, "nasHttpPort": 8484, "nasHttpsPort": 8485,
+    "domain": "photos.example.com"
   },
   "user": { "name": "photos", "uid": 1001, "gid": 100 }
 }
@@ -160,12 +162,13 @@ was.
 | `network.mac` | The MAC address of the own address, `02:42:…`, the same through every recreate (a reservation in the router keeps working). Made by the manager when it is empty (the one `GET /service` offers in `defaults` before the install), and kept with `nas`. |
 | `network.httpPort`, `network.httpsPort` | The ports Vault for iCloud listens on, 1–65535 and not the same: `ICV_HTTP_PORT` and `ICV_HTTPS_PORT`. The install starts from 8484 and 8485 with `nas`, 80 and 443 with `own`; afterwards the website changes them ([What the service asks for](#what-the-service-asks-for)). |
 | `network.nasHttpPort`, `network.nasHttpsPort` | With `nas`: the NAS's side of the mapping, 1024–65535, not the same, free on the NAS (the ones this container publishes count as free); `null` with `own`. When one differs from Vault for iCloud's port, the manager sets `ICV_PUBLIC_HTTP_PORT` or `ICV_PUBLIC_HTTPS_PORT` to it. |
+| `network.domain` | The domain name the page opens the website with (`photos.example.com`), or `""` for none: an RFC 1123 host name with at least one dot whose last part is not a number, at most 253 characters, kept in lower case without a dot at the end. The package never changes DNS; the name is pointed at the website in the DNS or the router by whoever owns it, and `POST /check/domain` says where it points. It is not part of what the container is made from: `PUT /service/domain` saves it at once, without a job; `PUT /service/config` keeps the one in effect whatever it is sent, and a different name alone is `409 no_changes`. The next container made (install, apply, upgrade, new ports) takes it as its host name. It is not given to the service, which builds its addresses from the host name the browser uses. |
 | `user` | A QTS user from `GET /nas/users`. The manager sets `PUID` and `PGID` to `uid` and `gid`; the service makes `/data` and `/cache` belong to them and writes the backed-up photos as that user. `uid` 0 (`admin`) keeps root and is allowed with a warning. |
 
 A config of version 0.1.0 (a single `port`, no `network`) reads as the
 NAS's address with `port` on both sides of the website's pair and 8485
 (8486 when `port` is 8485) for HTTPS, no certificate folder and no other
-folders.
+folders. One without `network.domain` (0.1.0) has no domain name.
 
 Folder rules (checked by the page while typing and by the manager on every
 write, with the same results):
@@ -206,8 +209,9 @@ The container gets more than the config: `TZ` (the NAS's time zone),
 policy `unless-stopped`, `--stop-timeout 60`, a `/tmp` tmpfs and the labels
 the manager recognises it by (`icloud-vault-qnap.managed=1` and the config as
 JSON in `icloud-vault-qnap.config`, so a reinstalled package can take the
-container over again). The container's name is `icloud-vault`; with an own
-address its host name is `icloud-vault` too.
+container over again). The container's name is `icloud-vault`. Its host
+name is the domain name in effect when it is made, when Linux can take it as
+one (64 characters at most), else `icloud-vault`, with either address.
 
 ### Container
 
@@ -222,7 +226,8 @@ address its host name is `icloud-vault` too.
   "exitCode": null,
   "restartCount": 0,
   "version": "1.3.2",
-  "image": "ghcr.io/ctsite/icloud-vault@sha256:4f1c…e07a"
+  "image": "ghcr.io/ctsite/icloud-vault@sha256:4f1c…e07a",
+  "hostname": "icloud-vault"
 }
 ```
 
@@ -239,6 +244,10 @@ address its host name is `icloud-vault` too.
 Docker daemon (`/var/run/system-docker.sock`), which Container Station's list
 does not show, so it cannot be removed there by mistake. The page says so.
 `version` is the image's `org.opencontainers.image.version` label.
+`hostname` is the container's host name as Docker has it; a container made
+before 0.1.1 with the NAS's address has Docker's own (its id). The next
+container made has the one `network.domain` gives (see "Config"), which may
+differ from it until then.
 
 ### Job
 
@@ -382,6 +391,7 @@ All paths are relative to `/IcloudVault/api/v1`.
 | `GET /service/logs/download` | | The whole container log as a file |
 | `POST /service` | `{ "config": Config }` | `202 { "jobId" }` (kind `install`) |
 | `PUT /service/config` | `{ "config": Config }` | `202 { "jobId" }` (kind `apply`) |
+| `PUT /service/domain` | `{ "domain": "photos.example.com" }` | [The domain name](#put-servicedomain) |
 | `POST /service/start` | | `202 { "jobId" }` |
 | `POST /service/stop` | | `202 { "jobId" }` |
 | `POST /service/restart` | | `202 { "jobId" }` |
@@ -396,6 +406,7 @@ All paths are relative to `/IcloudVault/api/v1`.
 | `POST /check/folders` | `{ "config": Config }` | [Folder notes](#post-checkfolders) |
 | `POST /check/port` | `{ "port": 8484 }` | [Port check](#post-checkport) |
 | `POST /check/ip` | `{ "iface": "bond0", "ip": "192.168.1.50" }` | [Address check](#post-checkip) |
+| `POST /check/domain` | `{ "domain": "photos.example.com", "mode": "own", "ip": "192.168.1.50", "host": "192.168.1.20" }` | [DNS check](#post-checkdomain) |
 | `GET /networks` | | [Networks](#get-networks) |
 | `GET /network/mapping?httpPort=80&httpsPort=443` | | [Mapping](#get-networkmapping) |
 | `POST /service/address/seen` | | `{}` (see [`GET /service`](#get-service)) |
@@ -457,6 +468,9 @@ Not installed (no container with the package's label):
 }
 ```
 
+- `config`: what the container was made from, with the domain name in
+  effect (`network.domain`): the one saved last, else the one in the
+  container's label (a package installed again without its data folder).
 - `address`: where the website is. With the NAS's address `ip`, `since`,
   `moved` and `network` are `null`: the page uses the host name it was
   opened with. With an own address: `ip` is the fixed address, or the one
@@ -482,7 +496,8 @@ Not installed (no container with the package's label):
   and kept, so the wizard can show it) and the first user that is not
   `admin`.
 - `previous`: the config the manager kept from the last container that went
-  away, so that installing again offers the same folders and port, with
+  away (with the domain name it had), so that installing again offers the
+  same folders, port and name, with
   `previousKind` saying why: `removed` (`DELETE /service`, or the container
   was removed elsewhere) or `failed` (an `install` job did not succeed). A
   failed install removes the container it created (the image and the folders
@@ -665,6 +680,58 @@ a pause in the typing; the answer takes up to about three seconds).
 - Nobody answering means no device that is on now uses it; one that is off
   or asleep does not answer. The install and apply jobs ask again before
   anything changes.
+
+### `PUT /service/domain`
+
+Saves the domain name (`""` for none), at once and without a job: the
+page's address and "Open" use it from the next `GET /service` on. The
+container is not touched; the next one made takes it as its host name.
+
+```json
+{ "domain": "photos.example.com" }
+```
+
+The answer is the name as it is kept (lower case, no dot at the end).
+`409 conflict` when there is no container; `422 validation` (field
+`domain`) for a name that is not one; it is allowed while a job runs (the
+job's new container takes the name in effect when it is made).
+
+### `POST /check/domain`
+
+Where a domain name points, as the NAS looks it up, against the addresses
+the website has. It does not connect anywhere: with an own address the NAS
+cannot reach the container, so only DNS is asked.
+
+```json
+{ "valid": true, "state": "elsewhere", "resolves": ["192.168.1.8"], "expected": ["192.168.1.20", "10.0.0.2"], "msg": null }
+```
+
+- The addresses to compare with come from `mode` and `ip` (the network the
+  wizard is choosing), or, without `mode`, from the container's network:
+  - `nas`: every IPv4 address of the NAS (loopback and link-local left
+    out), those of its networks (`GET /networks`, the default first) before
+    the rest; `host`, the address the page was opened with, comes first
+    when it is one of them;
+  - `own` with `ip`: that address (`422 validation`, field `ip`, when it is
+    not one);
+  - `own` without `ip` (DHCP): the address the router gave the container,
+    while it runs with one; none before the install.
+- `expected` lists them, the first being the one to point the name at.
+- `state`:
+
+  | `state` | When |
+  | --- | --- |
+  | `here` | An address the name has is one of `expected` |
+  | `elsewhere` | The name has addresses, none of them in `expected` |
+  | `missing` | The name has no IPv4 address (it is not found, or has no A record) |
+  | `found` | The name has addresses, and there is none to compare with (`expected` is empty) |
+  | `unchecked` | The NAS's resolver did not answer within 2 seconds |
+
+- `resolves` are the name's IPv4 addresses, sorted.
+- `valid` is `false` for a name that is not one (the rules of
+  `network.domain`), with `state: null` and the reason in `msg`; `msg` is
+  `null` otherwise, and the page words each state itself. No state keeps a
+  name from being saved or installed with.
 
 ### `GET /networks`
 
@@ -877,6 +944,10 @@ Every Msg key the manager sends, by where it appears. Placeholders as listed.
 - `A device is using this address right now (MAC address {mac}). Choose another one.`
 - `Can't check right now whether another device uses this address. You can go on; the install checks again.`
 - `No device is using this address right now`
+- `The name can only use letters, digits, hyphens and dots, for example photos.example.com.`
+- `Enter the whole name, with at least one dot, for example photos.example.com.`
+- `This is an address, not a name. Enter a name, for example photos.example.com.`
+- `The name is too long: 253 characters at most.`
 - `Choose a NAS user`
 - `This NAS user no longer exists`
 - `GitHub could not be reached`
@@ -1007,8 +1078,10 @@ What the manager does beyond the contract above, for whoever changes it
 - **Data.** `<Install_Path>/data/` (root only): `jobs/` (a job's file and its
   log, one JSON entry per line), `state/updates.json`, `state/previous.json`,
   `state/plan.json`, `state/mac.json` (the MAC address a new own address
-  gets), `state/address.json` (the address last seen with DHCP), `run/` (the
-  lock, the session cache, scratch files).
+  gets), `state/address.json` (the address last seen with DHCP),
+  `state/domain.json` (the domain name saved last; removing the container
+  moves it into `previous.json`), `run/` (the lock, the session cache,
+  scratch files).
   `state/settings.json` may hold `managerUrl` to override the address below.
 - **One job at a time.** Every job, whatever its kind or origin, holds one
   `flock`; a job whose worker died reads as `failed` (`unknown`). Page jobs
@@ -1053,6 +1126,11 @@ What the manager does beyond the contract above, for whoever changes it
   container, so it does not depend on the network; the manager itself never
   connects to the container (the setup code is a file in the data folder),
   which keeps working with an own address.
+- **The DNS check** asks the NAS's own resolver (the C library's, with
+  `/etc/hosts` and the NAS's DNS servers) on a thread of its own and stops
+  waiting after 2 seconds, so a slow resolver never holds the request. The
+  NAS's addresses are the `/32 host LOCAL` entries of `/proc/net/fib_trie`
+  and those `qnetwork-tool` reports.
 - **The image an install pulls** is `ghcr.io/ctsite/icloud-vault:<default>`
   by tag, or by digest when the package was built with one
   (`ICVQ_DEFAULT_DIGEST`); upgrades always go by the digest of a release.
@@ -1093,8 +1171,10 @@ What the manager does beyond the contract above, for whoever changes it
   and the package does not start.
 - **Stand-ins.** Debug builds read switches the tests use (`ICVQ_ROOT` for a
   scratch host, `ICVQ_QTS_AUTH`, `ICVQ_GITHUB_API`, `ICVQ_REGISTRY`,
-  `ICVQ_QNETWORK_TOOL`, `ICVQ_TEST_*`); release builds ignore them. `ICVQ_DATA`,
-  `ICVQ_DOCKER_SOCK` and `ICVQ_CS_DOCKER_SOCK` work in every build.
+  `ICVQ_QNETWORK_TOOL`, `ICVQ_TEST_*`, such as `ICVQ_TEST_DNS`, a JSON file
+  of names and addresses that stands in for the resolver); release builds
+  ignore them. `ICVQ_DATA`, `ICVQ_DOCKER_SOCK` and `ICVQ_CS_DOCKER_SOCK`
+  work in every build.
 
 ## Security headers
 

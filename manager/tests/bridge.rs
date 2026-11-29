@@ -6,7 +6,8 @@
 //!   ICVQ_BRIDGE_PORT=4191 cargo test --test bridge -- --ignored --nocapture
 //!
 //! A browser has no QTS session, so the bridge signs every request in as `admin`. On the home network a device
-//! answers at 192.168.1.40; the tests play the service's side of the protocol through flag files (see `flags`).
+//! answers at 192.168.1.40, and the NAS's resolver knows `vault.example.com`; the tests play the service's side of
+//! the protocol through flag files (see `flags`).
 
 mod common;
 
@@ -114,6 +115,8 @@ fn serve_the_page() {
     env.docker.offer(&format!("{REPO}@{DIGEST_B}"), Image::good("0.1.6").schema(6).health(Health::Exit(1, Duration::from_millis(300))));
     env.release_service("0.1.5", DIGEST_A, None);
     env.lan_device("192.168.1.40", "a4:83:e7:12:9c:01");
+    // The NAS's resolver knows one name, pointed at the fixed address the tests give the website.
+    env.dns(json!({ "vault.example.com": ["192.168.1.50"] }));
     let listener = TcpListener::bind(("127.0.0.1", port)).expect("the port");
     println!("bridge: http://127.0.0.1:{port}/IcloudVault/");
     // The tests act through these paths: GitHub offers the next release, or the website asks for other ports (and
