@@ -2,6 +2,16 @@
 
 A QNAP app (QPKG) that installs and manages [Vault for iCloud](https://github.com/ctsite/icloud-vault) on QTS through Container Station.
 
+[![Release](https://img.shields.io/github/v/release/ctsite/icloud-vault-qnap)](https://github.com/ctsite/icloud-vault-qnap/releases)
+[![QTS](https://img.shields.io/badge/QTS-5.0%2B%20x86__64-blue)](#requirements)
+[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-green)](#license)
+
+<p align="center">
+  <img src="docs/images/status.png" alt="The package's page on the QTS desktop: the service is running, the website's address, the setup code for the first administrator, and an upgrade of the package and the service">
+  <br>
+  <sub>Illustrations of the package's page, with made-up addresses and versions.</sub>
+</p>
+
 > **Not affiliated with Apple or QNAP.** This is an independent project. It is not affiliated with, endorsed by or sponsored by Apple Inc. or QNAP Systems, Inc. iCloud is a trademark of Apple Inc., registered in the U.S. and other countries. QNAP and QTS are trademarks of QNAP Systems, Inc.
 
 Vault for iCloud is a self-hosted Docker service that backs up the photos (and, if you like, the iCloud Drive files) of one or more iCloud accounts and serves them as a web album. This package is only a way to run that service on a QNAP NAS; the service itself works the same anywhere Docker runs, and everything about photos, iCloud accounts and users is on its own website ([its documentation](https://github.com/ctsite/icloud-vault#documentation)).
@@ -14,6 +24,19 @@ Vault for iCloud is a self-hosted Docker service that backs up the photos (and, 
 - **Upgrade safely.** An upgrade recreates the container with the new image and switches back to the previous one if it does not pass its health check within two minutes, putting the database back when the new version had changed it. The Vault for iCloud website asks the package for the same upgrade, so administrators can upgrade from there too, and for a change of its own ports, which the package applies the same way.
 - **Upgrade itself.** The page shows new versions of the package as well, and installs them after checking their SHA-256.
 - **Keep your data.** Photos and the service's data stay in the shared folders you choose, so stopping, upgrading, removing or reinstalling the package never deletes them.
+
+```mermaid
+flowchart LR
+    page["The package's page<br/>on the QTS desktop"]
+    cs["Container Station"]
+    service["Vault for iCloud<br/>container"]
+    shares[("Your shared folders<br/>data, cache, backups")]
+    site["The Vault for iCloud website<br/>for the whole family"]
+    page -- "install, settings,<br/>upgrades" --> cs
+    cs --> service
+    service --> shares
+    service --> site
+```
 
 ## What it does not do
 
@@ -49,6 +72,9 @@ that:
    address of its own on a network of Container Station's virtual switch,
    fixed or from your router (then reserve the MAC address the page shows
    in the router, so the address stays the same).
+
+   ![The setup wizard's network step: use the NAS's address with ports 8484 and 8485, or an address of its own, with a picture of where the website will be](docs/images/install-address.png)
+
 6. When the container is running, the page shows the website's address and
    the **setup code**. Open the website with **Open Vault for iCloud**,
    enter the code and create the first administrator
@@ -69,6 +95,8 @@ release's image by its digest, recreates the container and checks it; if
 the new version fails, the previous container comes back. When a release of
 the service needs a newer package, the page offers **Upgrade everything**:
 the package first, then the service.
+
+![An upgrade that did not finish: the new version ran out of memory, so the package switched back to the previous container, which passed its health check](docs/images/upgrade-switched-back.png)
 
 ## Removing
 
