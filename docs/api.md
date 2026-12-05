@@ -106,6 +106,7 @@ produces for people is a **Msg**:
 | 409 | `no_changes` | `PUT /service/config` with the current settings | `Nothing has changed` |
 | 409 | `no_update` | `POST /upgrades` for something that is up to date | `There is nothing to upgrade` |
 | 409 | `package_too_old` | `POST /upgrades {"target": "service"}` for a release that needs a newer package; `details.requiredPackage` | `Upgrade the package to {version} first` |
+| 409 | `image_changed` | `POST /service` with an `image` other than the one an install pulls now; `details.image` is the new one | `The version to install is now {version}. Check it, then install again.` |
 | 422 | `validation` | A field is wrong; `fields` maps its path to a Msg | `Check the fields marked in red` |
 | 500 | `internal` | A bug or an unexpected system error | `Something went wrong on the NAS: {error}` |
 | 502 | `docker_error` | Docker answered with an error | `Docker reported an error: {error}` |
@@ -298,7 +299,8 @@ differ from it until then.
 - `origin`: `page` (this page asked) or `service` (the Vault for iCloud
   website asked, through the protocol).
 - `from`, `to`: versions for `upgrade` and `package_upgrade` (and the
-  version that runs, for `ports`), else `null`.
+  version that runs, for `ports`; `to` is the version an `install` pulls),
+  else `null`.
 - `ports`: for `ports`, `{ "from": Ports, "to": Ports }` with `Ports` =
   `{ "httpPort", "httpsPort", "nasHttpPort", "nasHttpsPort" }` (the last two
   `null` with an own address); else `null`.
@@ -389,7 +391,7 @@ All paths are relative to `/IcloudVault/api/v1`.
 | `GET /service/stats` | | [Stats](#get-servicestats) |
 | `GET /service/logs?tail=200&level=error` | | [Log lines](#get-servicelogs) |
 | `GET /service/logs/download` | | The whole container log as a file |
-| `POST /service` | `{ "config": Config }` | `202 { "jobId" }` (kind `install`) |
+| `POST /service` | `{ "config": Config, "image": "ghcr.io/ctsite/icloud-vault@sha256:…" }` | `202 { "jobId" }` (kind `install`; see [`GET /service`](#get-service) `image`) |
 | `PUT /service/config` | `{ "config": Config }` | `202 { "jobId" }` (kind `apply`) |
 | `PUT /service/domain` | `{ "domain": "photos.example.com" }` | [The domain name](#put-servicedomain) |
 | `POST /service/start` | | `202 { "jobId" }` |
@@ -432,7 +434,10 @@ not succeed.
 `docker.ok` is `false` when `system-docker` does not answer; every endpoint
 that needs Docker then answers `503 docker_unavailable`. The page reads
 `manager.version` to notice that a package upgrade has been installed (see
-[Upgrade everything](#upgrade-everything)).
+[Upgrade everything](#upgrade-everything)). `manager.defaultImage` is the
+service version built into the package, which an install pulls only when
+GitHub can't be asked; what an install pulls now is `image` of
+[`GET /service`](#get-service).
 
 ### `GET /service`
 
@@ -464,7 +469,7 @@ Not installed (no container with the package's label):
   "defaults": Config,
   "previous": Config | null,
   "previousKind": "removed" | "failed" | null,
-  "image": { "version": "1.3.2", "reference": "ghcr.io/ctsite/icloud-vault:1.3.2", "sizeBytes": 210000000 }
+  "image": { "version": "1.3.4", "reference": "ghcr.io/ctsite/icloud-vault@sha256:…", "sizeBytes": 208000000, "source": "github", "reason": null }
 }
 ```
 
@@ -502,8 +507,39 @@ Not installed (no container with the package's label):
   was removed elsewhere) or `failed` (an `install` job did not succeed). A
   failed install removes the container it created (the image and the folders
   it created stay), so the page is back at the wizard with these settings.
-- `image`: the version the package installs (its default) and its download
-  size.
+- `image`: what an install pulls now, and its download size (`0` while the
+  registry has not told it):
+  - `source: "github"`: the newest published release of
+    `ctsite/icloud-vault` that this package can run, from GitHub's last
+    answer (see [`GET /updates`](#get-updates)): a release (no preview) with
+    an `Image:` line naming one of the project's images by digest, inside
+    `supportedImages`, whose `Requires package:` (if any) is not newer than
+    this package, the newest by SemVer. `reference` is its image by digest.
+    `reason` is `null`.
+  - `source: "package"`: the version built into the package
+    (`manager.defaultImage`, by digest when the package was built with one),
+    because GitHub can't be asked; `reason` says why: `unchecked` (it has
+    not been asked yet), `unreachable` or `rate_limited` (the last check
+    failed; an earlier answer is not used), `none_fits` (it answered, and
+    no release fits).
+
+  The wizard asks GitHub (`POST /updates/check`) when it opens, unless the
+  last check is less than 10 minutes old and did not fail, and waits up to
+  15 seconds for the answer before it shows the version. `POST /service`
+  takes the choice made at that moment into the job (`to`, and the image in
+  its parameters, which the install pulls; nothing later changes them). The
+  page sends the `image.reference` it showed as `image`: when the choice has
+  changed since, the answer is `409 image_changed` and no job starts. A
+  request without `image` installs the current choice.
+
+  An install never pulls a version older than the one the chosen data
+  folder's data was last run with (an older service refuses its database):
+  that is `422 validation` on `folders.data`. The manager knows that version
+  from the settings it kept of the last container (`previous`, when it used
+  the same data folder: the version it ran, or the version a failed install
+  started) and from the database copies upgrades leave in the folder
+  (`icloud-vault-<from>.db`, the version before an upgrade, so a lower
+  bound); without a database (`icloud-vault.db`) nothing is checked.
 
 ### `GET /service/stats`
 
@@ -555,8 +591,8 @@ envelope) and saves it under that name. Errors are the usual JSON envelope.
 - The manager asks GitHub (the releases of `ctsite/icloud-vault-qnap` and
   `ctsite/icloud-vault`) only in `POST /updates/check`, anonymously with
   `User-Agent: icloud-vault-qnap`, and keeps the answer in its data folder.
-  The page sends that request when it opens and `checkedAt` is `null` or more
-  than 6 hours old, and when the administrator presses "Check now". It takes
+  The status page sends that request when it opens and `checkedAt` is `null`
+  or more than 6 hours old (the install wizard: see `GET /service` `image`), and when the administrator presses "Check now". It takes
   at most 15 seconds.
 - `available` is `null` when nothing newer exists. Only releases are
   considered (no previews). For the service, only releases with an
@@ -889,6 +925,7 @@ Every Msg key the manager sends, by where it appears. Placeholders as listed.
 - `Nothing has changed`
 - `There is nothing to upgrade`
 - `Upgrade the package to {version} first`
+- `The version to install is now {version}. Check it, then install again.`
 - `Check the fields marked in red`
 - `Something went wrong on the NAS: {error}`
 - `Docker reported an error: {error}`
@@ -902,6 +939,8 @@ Every Msg key the manager sends, by where it appears. Placeholders as listed.
 - `A chosen folder can't be inside another chosen folder`
 - `This folder already holds Vault for iCloud data (version {version}); the new container continues with it`
 - `This folder already holds Vault for iCloud data; the new container continues with it`
+- `This folder holds data of Vault for iCloud {version}, newer than {installs}, the newest version this package can install. Install a newer package first, or choose another folder.`
+- `This folder holds data of Vault for iCloud {version}, newer than {installs}, the version built into this package, and GitHub can't be asked for a newer one right now. Try again later, or choose another folder.`
 - `This folder is not empty; Vault for iCloud adds its own files next to what is there`
 - `The run-as user can't write to this folder yet; the install gives it to that user`
 - `This folder does not exist. Create it in File Station, or choose another one.`
@@ -1076,7 +1115,9 @@ What the manager does beyond the contract above, for whoever changes it
   (a package upgrade) and Container Station's `qnetwork-tool`, with an argv,
   never through a shell.
 - **Data.** `<Install_Path>/data/` (root only): `jobs/` (a job's file and its
-  log, one JSON entry per line), `state/updates.json`, `state/previous.json`,
+  log, one JSON entry per line), `state/updates.json`, `state/previous.json`
+  (the settings of the last container that went away, why, and the version
+  that last ran on its data folder when known),
   `state/plan.json`, `state/mac.json` (the MAC address a new own address
   gets), `state/address.json` (the address last seen with DHCP),
   `state/domain.json` (the domain name saved last; removing the container
@@ -1131,12 +1172,19 @@ What the manager does beyond the contract above, for whoever changes it
   waiting after 2 seconds, so a slow resolver never holds the request. The
   NAS's addresses are the `/32 host LOCAL` entries of `/proc/net/fib_trie`
   and those `qnetwork-tool` reports.
-- **The image an install pulls** is `ghcr.io/ctsite/icloud-vault:<default>`
-  by tag, or by digest when the package was built with one
-  (`ICVQ_DEFAULT_DIGEST`); upgrades always go by the digest of a release.
+- **The image an install pulls** is chosen from GitHub's last answer kept in
+  `state/updates.json` (`GET /service` `image`); GitHub is asked only by
+  `POST /updates/check`, never by `POST /service`. The version built into
+  the package, `ghcr.io/ctsite/icloud-vault:<default>` by tag or by digest
+  when the package was built with one (`ICVQ_DEFAULT_IMAGE`,
+  `ICVQ_DEFAULT_DIGEST`), is only the fallback. Upgrades, applying settings,
+  changes of ports, rollbacks and package upgrades never use this choice:
+  they keep the container's image or go by the digest of a release.
 - **Sizes.** `image.sizeBytes` and `service.available.sizeBytes` are the
   linux/amd64 layers of the registry's manifest, asked anonymously during
-  `POST /updates/check`; `0` until then.
+  `POST /updates/check`; `0` until then. The check asks for the newest
+  release's and the built-in version's; while there is no container it also
+  asks for the release an install would pull when that is another one.
 - **The package's releases.** A release `v<version>` of
   `ctsite/icloud-vault-qnap` carries `icloud-vault-qnap_<version>_x86_64.qpkg`;
   its SHA-256 is GitHub's own digest of the asset, else a line of the notes,

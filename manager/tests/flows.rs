@@ -238,6 +238,215 @@ fn installs_the_container() {
     assert_eq!(v["data"], json!({ "cpuPercent": 8.0, "memoryBytes": 186_000_000u64, "memoryLimitBytes": 8_000_000_000u64 }));
 }
 
+const DIGEST_D: &str = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+const DIGEST_E: &str = "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+
+fn image_of(env: &Env) -> Value {
+    let (status, v) = env.page("GET", "/service", None);
+    assert_eq!(status, 200, "{v}");
+    v["data"]["image"].clone()
+}
+
+/// The parameters the install job was started with, from its file.
+fn params_of(env: &Env, id: &str) -> Value {
+    let file: Value = serde_json::from_slice(&std::fs::read(env.data.join(format!("jobs/{id}.json"))).unwrap()).unwrap();
+    file["params"].clone()
+}
+
+#[test]
+fn an_install_pulls_the_newest_release_it_can_run_by_digest() {
+    let env = Env::new();
+    // Not asked yet: the version built into the package.
+    assert_eq!(
+        image_of(&env),
+        json!({ "version": "0.1.1", "reference": format!("{REPO}:0.1.1"), "sizeBytes": 0, "source": "package", "reason": "unchecked" })
+    );
+    env.docker.offer(&format!("{REPO}@{DIGEST_B}"), Image { setup_code: true, ..Image::good("0.1.5").schema(5) });
+    // In GitHub's order: newer ones it can't run (outside the range, a newer package needed, a preview), then 0.1.5.
+    env.release_services(&[
+        ("0.2.0", DIGEST_C, None),
+        ("0.1.7-beta.1", DIGEST_E, None),
+        ("0.1.6", DIGEST_D, Some("99.0.0")),
+        ("0.1.4", DIGEST_A, None),
+        ("0.1.5", DIGEST_B, None),
+    ]);
+    let (status, v) = env.page("POST", "/updates/check", None);
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["data"]["service"]["current"], "0.1.5", "without a container, the version an install pulls");
+    assert_eq!(v["data"]["service"]["available"]["version"], "0.2.0");
+    // The newest release it can run, by digest, with its size (asked for although it is not the newest).
+    assert_eq!(
+        image_of(&env),
+        json!({ "version": "0.1.5", "reference": format!("{REPO}@{DIGEST_B}"), "sizeBytes": 81_001_000, "source": "github", "reason": null })
+    );
+    assert_eq!(env.page("GET", "/session", None).1["data"]["manager"]["defaultImage"], "0.1.1", "the built-in version");
+
+    let (status, v) = env.page("POST", "/service", Some(json!({ "config": env.config(), "image": format!("{REPO}@{DIGEST_B}") })));
+    assert_eq!(status, 202, "{v}");
+    let id = v["data"]["jobId"].as_str().unwrap().to_string();
+    assert_eq!(params_of(&env, &id)["image"], format!("{REPO}@{DIGEST_B}"));
+    let job = env.wait_job(&id);
+    assert_eq!(job["status"], "succeeded", "{job}");
+    assert_eq!(job["to"], "0.1.5");
+    assert_eq!(job["result"], json!({ "version": "0.1.5" }));
+    assert_eq!(log_keys(&job)[0], "Installing Vault for iCloud {version}");
+    assert_eq!(job["log"][0]["msg"]["args"]["version"], "0.1.5");
+    assert_eq!(env.docker.pulls(), [format!("{REPO}@{DIGEST_B}")]);
+    assert_eq!(env.docker.creates()[0]["Image"], format!("{REPO}@{DIGEST_B}"));
+    let (_, v) = env.page("GET", "/service", None);
+    assert_eq!(v["data"]["container"]["version"], "0.1.5");
+    assert_eq!(v["data"]["setupCode"], "7KQ2-RM9X-HN3S");
+}
+
+#[test]
+fn an_install_pulls_the_built_in_version_when_github_cannot_be_asked() {
+    // GitHub can't be reached: an answer it gave before is not used.
+    let env = Env::new();
+    env.release_services(&[("0.1.5", DIGEST_B, None)]);
+    env.page("POST", "/updates/check", None);
+    assert_eq!(image_of(&env)["version"], "0.1.5");
+    env.github.state.lock().unwrap().down = true;
+    env.page("POST", "/updates/check", None);
+    let image = image_of(&env);
+    assert_eq!((&image["version"], &image["reference"]), (&json!("0.1.1"), &json!(format!("{REPO}:0.1.1"))));
+    assert_eq!((&image["source"], &image["reason"]), (&json!("package"), &json!("unreachable")));
+    let (status, v) = env.page("POST", "/service", Some(json!({ "config": env.config(), "image": format!("{REPO}:0.1.1") })));
+    assert_eq!(status, 202, "{v}");
+    let job = env.wait_job(v["data"]["jobId"].as_str().unwrap());
+    assert_eq!((job["status"].as_str(), job["to"].as_str()), (Some("succeeded"), Some("0.1.1")), "{job}");
+    assert_eq!(env.docker.pulls(), [format!("{REPO}:0.1.1")]);
+
+    // The rate limit.
+    let env = Env::new();
+    env.github.state.lock().unwrap().limited = true;
+    env.page("POST", "/updates/check", None);
+    assert_eq!((image_of(&env)["version"].as_str(), image_of(&env)["reason"].as_str()), (Some("0.1.1"), Some("rate_limited")));
+
+    // GitHub answers, but no release runs with this package.
+    let env = Env::new();
+    env.release_services(&[("0.2.0", DIGEST_C, None), ("0.1.6", DIGEST_D, Some("99.0.0"))]);
+    env.page("POST", "/updates/check", None);
+    let image = image_of(&env);
+    assert_eq!((image["version"].as_str(), image["reason"].as_str()), (Some("0.1.1"), Some("none_fits")));
+    assert_eq!(image["sizeBytes"], 81_001_000, "the built-in version's size");
+}
+
+#[test]
+fn the_install_pulls_what_the_page_showed() {
+    let env = Env::new();
+    env.docker.offer(&format!("{REPO}@{DIGEST_B}"), Image::good("0.1.5").schema(5));
+    env.release_services(&[("0.1.5", DIGEST_B, None)]);
+    env.page("POST", "/updates/check", None);
+    // The page still shows the version from before the check: nothing starts, and it learns the new one.
+    let (status, v) = env.page("POST", "/service", Some(json!({ "config": env.config(), "image": format!("{REPO}:0.1.1") })));
+    assert_eq!((status, v["error"]["code"].as_str()), (409, Some("image_changed")), "{v}");
+    assert_eq!(
+        v["error"]["msg"],
+        json!({ "key": "The version to install is now {version}. Check it, then install again.", "args": { "version": "0.1.5" } })
+    );
+    assert_eq!(v["error"]["details"]["image"]["reference"], format!("{REPO}@{DIGEST_B}"));
+    assert_eq!(env.page("GET", "/jobs", None).1["data"]["jobs"], json!([]));
+    assert!(env.docker.pulls().is_empty());
+
+    // What the page showed is fixed in the job: an answer from GitHub that comes in after the request changes nothing.
+    let (status, v) = env.page("POST", "/service", Some(json!({ "config": env.config(), "image": format!("{REPO}@{DIGEST_B}") })));
+    assert_eq!(status, 202, "{v}");
+    let id = v["data"]["jobId"].as_str().unwrap().to_string();
+    let newer = json!({ "checkedAt": "2026-12-05T01:00:00Z", "serviceReleases": [
+        { "version": "0.1.6", "image": format!("{REPO}@{DIGEST_C}"), "sizeBytes": 1, "requiresPackage": null }] });
+    std::fs::write(env.data.join("state/updates.json"), newer.to_string()).unwrap();
+    assert_eq!(image_of(&env)["version"], "0.1.6");
+    let job = env.wait_job(&id);
+    assert_eq!((job["status"].as_str(), job["to"].as_str()), (Some("succeeded"), Some("0.1.5")), "{job}");
+    assert_eq!(
+        params_of(&env, &id),
+        json!({ "config": params_of(&env, &id)["config"], "version": "0.1.5", "image": format!("{REPO}@{DIGEST_B}") })
+    );
+    assert_eq!(env.docker.pulls(), [format!("{REPO}@{DIGEST_B}")]);
+
+    // Without `image` (the command line), the choice of the moment.
+    let env = Env::new();
+    let (status, v) = env.page("POST", "/service", Some(json!({ "config": env.config() })));
+    assert_eq!(status, 202, "{v}");
+    assert_eq!(env.wait_job(v["data"]["jobId"].as_str().unwrap())["to"], "0.1.1");
+}
+
+#[test]
+fn an_install_never_pulls_a_version_older_than_the_data() {
+    let env = Env::new();
+    env.docker.offer(&format!("{REPO}@{DIGEST_B}"), Image::good("0.1.5").schema(5));
+    env.release_services(&[("0.1.5", DIGEST_B, None)]);
+    env.page("POST", "/updates/check", None);
+    let (status, v) = env.page("POST", "/service", Some(json!({ "config": env.config() })));
+    assert_eq!(status, 202, "{v}");
+    env.wait_job(v["data"]["jobId"].as_str().unwrap());
+    let (_, v) = env.page("DELETE", "/service", None);
+    env.wait_job(v["data"]["jobId"].as_str().unwrap());
+    let kept: Value = serde_json::from_slice(&std::fs::read(env.data.join("state/previous.json")).unwrap()).unwrap();
+    assert_eq!((kept["kind"].as_str(), kept["version"].as_str()), (Some("removed"), Some("0.1.5")));
+
+    // Installing again while GitHub can't be reached would pull the built-in 0.1.1 over data of 0.1.5.
+    env.github.state.lock().unwrap().down = true;
+    env.page("POST", "/updates/check", None);
+    let (status, v) = env.page("POST", "/service", Some(json!({ "config": env.config() })));
+    assert_eq!((status, v["error"]["code"].as_str()), (422, Some("validation")), "{v}");
+    let m = &v["error"]["fields"]["folders.data"];
+    assert_eq!(m["args"], json!({ "version": "0.1.5", "installs": "0.1.1" }));
+    assert!(m["key"].as_str().unwrap().contains("the version built into this package, and GitHub can't be asked"), "{m}");
+    assert!(env.page("GET", "/jobs?active=1", None).1["data"]["jobs"].as_array().unwrap().is_empty());
+    // With GitHub back, 0.1.5 goes on with its data.
+    env.github.state.lock().unwrap().down = false;
+    env.page("POST", "/updates/check", None);
+    let (status, v) = env.page("POST", "/service", Some(json!({ "config": env.config() })));
+    assert_eq!(status, 202, "{v}");
+    assert_eq!(env.wait_job(v["data"]["jobId"].as_str().unwrap())["to"], "0.1.5");
+
+    // A folder known only by the copies an upgrade left (from 0.1.3, so at least that), and no release fits.
+    let env = Env::new();
+    let data = env.root.join("share/CACHEDEV1_DATA/Container/old");
+    std::fs::create_dir_all(&data).unwrap();
+    fake_db(&data.join("icloud-vault.db"), 4);
+    fake_db(&data.join("icloud-vault-0.1.3.db"), 4);
+    env.release_services(&[("0.2.0", DIGEST_C, None)]);
+    env.page("POST", "/updates/check", None);
+    let mut cfg = env.config();
+    cfg["folders"]["data"] = json!("/share/Container/old");
+    let (status, v) = env.page("POST", "/service", Some(json!({ "config": cfg })));
+    assert_eq!(status, 422, "{v}");
+    let m = &v["error"]["fields"]["folders.data"];
+    assert_eq!(m["args"], json!({ "version": "0.1.3", "installs": "0.1.1" }));
+    assert!(m["key"].as_str().unwrap().contains("the newest version this package can install"), "{m}");
+    // Copies without a database: no data to protect.
+    std::fs::remove_file(data.join("icloud-vault.db")).unwrap();
+    let (status, v) = env.page("POST", "/service", Some(json!({ "config": cfg })));
+    assert_eq!(status, 202, "{v}");
+    env.wait_job(v["data"]["jobId"].as_str().unwrap());
+}
+
+#[test]
+fn a_failed_install_keeps_the_version_only_when_it_ran() {
+    let env = Env::new();
+    // The download fails: the data folder never saw 0.1.5.
+    env.release_services(&[("0.1.5", DIGEST_B, None)]);
+    env.page("POST", "/updates/check", None);
+    let (_, v) = env.page("POST", "/service", Some(json!({ "config": env.config() })));
+    let job = env.wait_job(v["data"]["jobId"].as_str().unwrap());
+    assert_eq!(job["failure"]["reason"], "download_failed");
+    let kept = || -> Value { serde_json::from_slice(&std::fs::read(env.data.join("state/previous.json")).unwrap()).unwrap() };
+    assert_eq!((kept()["kind"].as_str(), kept()["version"].as_str()), (Some("failed"), None));
+    // It starts but never gets healthy: it may have written to the data folder.
+    env.docker.offer(&format!("{REPO}@{DIGEST_B}"), Image::good("0.1.5").schema(5).health(Health::Never));
+    let (_, v) = env.page("POST", "/service", Some(json!({ "config": env.config() })));
+    let job = env.wait_job(v["data"]["jobId"].as_str().unwrap());
+    assert_eq!(job["failure"]["reason"], "health_timeout");
+    assert_eq!(kept()["version"], "0.1.5");
+    // A later install that fails before starting keeps what is known of the same folder.
+    env.docker.pull_error(Some("manifest unknown"));
+    let (_, v) = env.page("POST", "/service", Some(json!({ "config": env.config() })));
+    env.wait_job(v["data"]["jobId"].as_str().unwrap());
+    assert_eq!(kept()["version"], "0.1.5");
+}
+
 #[test]
 fn a_config_that_breaks_the_rules_is_refused() {
     let env = Env::new();
@@ -691,6 +900,8 @@ fn a_protocol_rollback_puts_the_services_own_copy_back() {
 #[test]
 fn update_checks_keep_what_github_said() {
     let env = Env::new();
+    // With a container (without one, the version an install would pull is the current one).
+    env.install();
     let (_, v) = env.page("GET", "/updates", None);
     assert_eq!(v["data"]["checkedAt"], Value::Null);
     assert_eq!(v["data"]["package"]["current"], env!("CARGO_PKG_VERSION"));

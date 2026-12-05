@@ -368,10 +368,17 @@ fn has_step(ctx: &Ctx, key: &str) -> bool {
 
 fn install(ctx: &mut Ctx, d: &Docker) -> Fin {
     let Ok(config) = serde_json::from_value::<Config>(ctx.file.params["config"].clone()) else { return failed(Failure::new("unknown")) };
-    let (repo, reference) = service::default_reference();
+    // The version and image chosen when the install was asked for (a job without them pulls the built-in version).
     let version = ctx.file.params["version"].as_str().unwrap_or(service::DEFAULT_IMAGE).to_string();
-    let fail = |ctx: &mut Ctx, f: Failure| {
-        service::set_previous(ctx.store, &config, "failed");
+    let Some((repo, reference)) = (match ctx.file.params["image"].as_str() {
+        Some(image) => service::install_reference(image),
+        None => Some(service::default_reference()),
+    }) else {
+        return failed(Failure::new("unknown"));
+    };
+    // `ran`: the container started, so this version may have written to the data folder.
+    let fail = |ctx: &mut Ctx, f: Failure, ran: bool| {
+        service::set_previous(ctx.store, &config, "failed", ran.then_some(version.as_str()));
         failed(f)
     };
 
@@ -394,12 +401,13 @@ fn install(ctx: &mut Ctx, d: &Docker) -> Fin {
             return fail(
                 ctx,
                 Failure::new("folder_unwritable").with_detail(msg!("Something went wrong on the NAS: {error}", error = &error)),
+                false,
             );
         }
     }
 
     if let Err(f) = pull(ctx, d, "download", &repo, &reference) {
-        return fail(ctx, f);
+        return fail(ctx, f, false);
     }
 
     ctx.step("create", "running");
@@ -408,16 +416,16 @@ fn install(ctx: &mut Ctx, d: &Docker) -> Fin {
         Ok(v) => v,
         Err(f) => {
             ctx.step("create", "failed");
-            return fail(ctx, f);
+            return fail(ctx, f, false);
         }
     };
     if let Some(f) = address_taken(ctx, d, &n) {
         ctx.step("create", "failed");
-        return fail(ctx, f);
+        return fail(ctx, f, false);
     }
     let token = match token_of(None) {
         Ok(t) => t,
-        Err(f) => return fail(ctx, f),
+        Err(f) => return fail(ctx, f, false),
     };
     let url = service::manager_url(ctx.store, d, &n);
     let image = service::reference_string(&repo, &reference);
@@ -439,7 +447,7 @@ fn install(ctx: &mut Ctx, d: &Docker) -> Fin {
                 ctx.log((**m).clone());
             }
             ctx.step("create", "failed");
-            return fail(ctx, f);
+            return fail(ctx, f, false);
         }
     };
     ctx.log(msg!("Created the container {name}", name = NAME));
@@ -454,14 +462,14 @@ fn install(ctx: &mut Ctx, d: &Docker) -> Fin {
             }
             ctx.step("create", "failed");
             let _ = d.remove(&id);
-            return fail(ctx, f);
+            return fail(ctx, f, false);
         }
         ctx.step("create", "done");
     } else {
         ctx.step("create", "done");
         if let Err(f) = start(ctx, d, &id, &n, true) {
             removed_unstarted(ctx, d, &id);
-            return fail(ctx, f);
+            return fail(ctx, f, false);
         }
     }
 
@@ -491,7 +499,7 @@ fn install(ctx: &mut Ctx, d: &Docker) -> Fin {
             ctx.step("verify", "failed");
             // A failed install removes the container it made; the image and the folders stay.
             removed_unstarted(ctx, d, &id);
-            fail(ctx, f)
+            fail(ctx, f, true)
         }
     }
 }
@@ -1086,7 +1094,7 @@ fn remove(ctx: &mut Ctx, d: &Docker) -> Fin {
         let _ = d.remove(prev["Id"].as_str().unwrap_or(""));
     }
     if let Some(c) = config::config_of(&i) {
-        service::set_previous(ctx.store, &service::with_domain(ctx.store, c), "removed");
+        service::set_previous(ctx.store, &service::with_domain(ctx.store, c), "removed", Some(&service::version_of(&i)));
     }
     // The settings kept for the next install carry the domain name.
     ctx.store.remove("domain");

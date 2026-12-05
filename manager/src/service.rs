@@ -7,8 +7,10 @@ use crate::docker::{self, Docker, Listed};
 use crate::error::ApiError;
 use crate::msg::Msg;
 use crate::net::{self, Interface, Probe};
+use crate::semver::Version;
 use crate::store::Store;
 use crate::sys::NasUser;
+use crate::updates::{Fallback, InstallImage};
 use crate::util;
 use crate::{dbfile, jobs, sys};
 use serde_json::{Value, json};
@@ -36,7 +38,8 @@ pub const SUPPORTED_IMAGES: &str = match option_env!("ICVQ_SUPPORTED_IMAGES") {
     _ => ">=0.1.1, <0.2.0",
 };
 
-/// The image reference an install pulls: by digest when the build pinned one, else by tag.
+/// The built-in version's image, which an install pulls when GitHub can't be asked: by digest when the build pinned
+/// one, else by tag.
 pub fn default_reference() -> (String, String) {
     match DEFAULT_DIGEST {
         Some(d) => (REPOSITORY.to_string(), d.to_string()),
@@ -46,6 +49,15 @@ pub fn default_reference() -> (String, String) {
 
 pub fn reference_string(repository: &str, reference: &str) -> String {
     if reference.starts_with("sha256:") { format!("{repository}@{reference}") } else { format!("{repository}:{reference}") }
+}
+
+/// The image an install job pulls, from its params: one of the project's by digest, or the built-in version's.
+pub fn install_reference(image: &str) -> Option<(String, String)> {
+    if let Some(r) = allowed_image(image) {
+        return Some(r);
+    }
+    let (repository, reference) = default_reference();
+    (image == reference_string(&repository, &reference)).then_some((repository, reference))
 }
 
 /// An image by digest of the project's repositories (`ghcr.io/ctsite/icloud-vault@sha256:<64 hex>`): the repository
@@ -125,8 +137,53 @@ pub fn previous(store: &Store) -> (Option<Config>, Option<String>) {
     }
 }
 
-pub fn set_previous(store: &Store, config: &Config, kind: &str) {
-    let _ = store.write("previous", &json!({ "config": config, "kind": kind }));
+/// Keeps the settings of the container that went away, and the version that last ran on its data folder: `ran`, else
+/// the one kept before for the same folder.
+pub fn set_previous(store: &Store, config: &Config, kind: &str, ran: Option<&str>) {
+    let version = ran.filter(|v| !v.is_empty()).map(str::to_string).or_else(|| {
+        let old: Value = store.read("previous")?;
+        let same = old["config"]["folders"]["data"].as_str() == Some(config.folders.data.as_str());
+        old["version"].as_str().filter(|_| same).map(str::to_string)
+    });
+    let _ = store.write("previous", &json!({ "config": config, "kind": kind, "version": version }));
+}
+
+/// The newest version known to have run on the data folder `folder` when it holds a database: the one kept with the
+/// previous container's settings for this folder, and the copies upgrades leave (`icloud-vault-<from>.db`, the
+/// version before an upgrade, so only a lower bound).
+pub fn data_version(store: &Store, folder: &str) -> Option<Version> {
+    let at = sys::host(folder);
+    if !at.join(dbfile::DB).exists() {
+        return None;
+    }
+    let kept = store
+        .read::<Value>("previous")
+        .filter(|p| p["config"]["folders"]["data"].as_str() == Some(folder))
+        .and_then(|p| Version::parse(p["version"].as_str()?));
+    let copies = crate::rules::data_version(&at).and_then(|v| Version::parse(&v));
+    kept.into_iter().chain(copies).max()
+}
+
+/// Why an install of `pick` can't use the data folder `folder`: its data comes from a newer version, whose database
+/// an older one refuses.
+pub fn data_refusal(store: &Store, folder: &str, pick: &InstallImage) -> Option<Msg> {
+    let data = data_version(store, folder)?;
+    if Version::parse(&pick.version)? >= data {
+        return None;
+    }
+    let data = data.to_string();
+    Some(match pick.fallback {
+        None | Some(Fallback::NoneFits) => msg!(
+            "This folder holds data of Vault for iCloud {version}, newer than {installs}, the newest version this package can install. Install a newer package first, or choose another folder.",
+            version = &data,
+            installs = &pick.version
+        ),
+        Some(_) => msg!(
+            "This folder holds data of Vault for iCloud {version}, newer than {installs}, the version built into this package, and GitHub can't be asked for a newer one right now. Try again later, or choose another folder.",
+            version = &data,
+            installs = &pick.version
+        ),
+    })
 }
 
 /// A container left aside by an upgrade whose worker died (`icloud-vault-previous` while `icloud-vault` is gone) is
@@ -163,8 +220,6 @@ pub fn view(store: &Store, d: &Docker) -> Result<Value, ApiError> {
         }));
     }
     let (prev, kind) = previous(store);
-    let (repo, reference) = default_reference();
-    let size = crate::updates::cached(store).default_image_size;
     let live = Live::new(d);
     Ok(json!({
         "installed": false,
@@ -177,7 +232,7 @@ pub fn view(store: &Store, d: &Docker) -> Result<Value, ApiError> {
         "defaults": config::defaults(&live, remembered_mac(store, &live)),
         "previous": prev,
         "previousKind": if prev.is_some() { kind } else { None },
-        "image": { "version": DEFAULT_IMAGE, "reference": reference_string(&repo, &reference), "sizeBytes": size.unwrap_or(0) },
+        "image": crate::updates::install_image(store).view(),
     }))
 }
 

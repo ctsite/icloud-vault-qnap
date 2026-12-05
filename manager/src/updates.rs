@@ -213,6 +213,162 @@ pub fn needs_package(c: &Cache, release: &ServiceRelease) -> Option<String> {
     None
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// What an install pulls
+
+/// A package, as the choice of what an install pulls sees it: its version, the service versions it can run and the
+/// version built into it.
+#[derive(Clone, Debug)]
+pub struct Package {
+    pub version: String,
+    pub supported: String,
+    pub built_in: String,
+    pub built_in_digest: Option<String>,
+}
+
+impl Package {
+    /// This package.
+    pub fn this() -> Package {
+        Package {
+            version: crate::version(),
+            supported: service::SUPPORTED_IMAGES.to_string(),
+            built_in: service::DEFAULT_IMAGE.to_string(),
+            built_in_digest: service::DEFAULT_DIGEST.map(str::to_string),
+        }
+    }
+
+    /// The built-in version's image: by digest when the build pinned one, else by tag.
+    fn built_in_reference(&self) -> (String, String) {
+        let reference = self.built_in_digest.clone().unwrap_or_else(|| self.built_in.clone());
+        (service::REPOSITORY.to_string(), reference)
+    }
+}
+
+/// Why an install pulls the version built into the package instead of one of GitHub's releases.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fallback {
+    /// GitHub has not been asked yet.
+    Unchecked,
+    /// The last check could not reach GitHub.
+    Unreachable,
+    /// The last check ran into GitHub's rate limit.
+    RateLimited,
+    /// GitHub answered, but none of its releases can run with this package.
+    NoneFits,
+}
+
+impl Fallback {
+    pub fn code(self) -> &'static str {
+        match self {
+            Fallback::Unchecked => "unchecked",
+            Fallback::Unreachable => "unreachable",
+            Fallback::RateLimited => "rate_limited",
+            Fallback::NoneFits => "none_fits",
+        }
+    }
+}
+
+/// What an install pulls (docs/api.md, `GET /service` `image`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct InstallImage {
+    pub version: String,
+    pub repository: String,
+    /// A digest (`sha256:…`); the built-in version's tag when the package was built without its digest.
+    pub reference: String,
+    pub size_bytes: u64,
+    /// `None`: a release of GitHub's. Otherwise the built-in version, and why.
+    pub fallback: Option<Fallback>,
+}
+
+impl InstallImage {
+    /// The whole reference (`ghcr.io/ctsite/icloud-vault@sha256:…`).
+    pub fn image(&self) -> String {
+        service::reference_string(&self.repository, &self.reference)
+    }
+
+    pub fn view(&self) -> Value {
+        json!({
+            "version": self.version,
+            "reference": self.image(),
+            "sizeBytes": self.size_bytes,
+            "source": if self.fallback.is_some() { "package" } else { "github" },
+            "reason": self.fallback.map(Fallback::code),
+        })
+    }
+}
+
+/// Whether `package` can run `release`: a project image by digest, a release version (no preview) inside the
+/// package's range, and no `Requires package:` newer than the package. What `needs_package` says of this package.
+pub fn runs(release: &ServiceRelease, package: &Package) -> bool {
+    let Some(v) = Version::parse(&release.version) else { return false };
+    if v.is_pre() || service::allowed_image(&release.image).is_none() || !in_range(&package.supported, &release.version) {
+        return false;
+    }
+    match (&release.requires_package, Version::parse(&package.version)) {
+        (Some(req), Some(me)) => Version::parse(req).is_none_or(|r| r <= me),
+        _ => true,
+    }
+}
+
+/// What an install pulls now: of GitHub's last answer, the newest release by SemVer that `package` can run, by its
+/// digest. The version built into the package when GitHub has not been asked yet, when the last check failed (not
+/// reached, rate limit; an older answer is not used) or when no release fits.
+pub fn install_choice(c: &Cache, package: &Package) -> InstallImage {
+    let fallback = match (&c.checked_at, &c.error) {
+        (None, _) => Fallback::Unchecked,
+        (Some(_), Some(_)) if c.retry_at.is_some() => Fallback::RateLimited,
+        (Some(_), Some(_)) => Fallback::Unreachable,
+        (Some(_), None) => {
+            let newest = c
+                .service_releases
+                .iter()
+                .filter(|r| runs(r, package))
+                .max_by(|a, b| Version::parse(&a.version).cmp(&Version::parse(&b.version)));
+            if let Some(r) = newest
+                && let Some((repository, digest)) = service::allowed_image(&r.image)
+            {
+                return InstallImage {
+                    version: r.version.clone(),
+                    repository,
+                    reference: digest,
+                    size_bytes: r.size_bytes,
+                    fallback: None,
+                };
+            }
+            Fallback::NoneFits
+        }
+    };
+    let (repository, reference) = package.built_in_reference();
+    InstallImage {
+        version: package.built_in.clone(),
+        repository,
+        reference,
+        size_bytes: c.default_image_size.unwrap_or(0),
+        fallback: Some(fallback),
+    }
+}
+
+/// What an install of this package pulls now, from the answer kept in `state/updates.json`.
+pub fn install_image(store: &Store) -> InstallImage {
+    install_choice(&cached(store), &Package::this())
+}
+
+/// After a check while there is no container: the download size of the release an install would pull, when the
+/// check did not ask for it (it asks for the newest release's only).
+pub fn size_install(store: &Store) {
+    let mut c = cached(store);
+    let pick = install_choice(&c, &Package::this());
+    if pick.fallback.is_some() || pick.size_bytes > 0 {
+        return;
+    }
+    let Some(size) = crate::registry::image_size(store, &pick.repository, &pick.reference) else { return };
+    let image = pick.image();
+    for r in c.service_releases.iter_mut().filter(|r| r.image == image) {
+        r.size_bytes = size;
+    }
+    let _ = store.write("updates", &c);
+}
+
 fn github_get(store: &Store, path: &str, etag: Option<&str>) -> curl::Answer {
     let url = format!("{}{path}", api_base());
     let mut headers =
@@ -378,5 +534,126 @@ mod tests {
         assert_eq!(notes_line("a\nImage: `x@y`\n", "image").as_deref(), Some("x@y"));
         assert_eq!(notes_line("- Requires package: 1.2.0", "Requires package").as_deref(), Some("1.2.0"));
         assert_eq!(notes_line("nothing", "Image"), None);
+    }
+
+    // What an install pulls
+
+    fn package() -> Package {
+        Package { version: "1.1.0".into(), supported: ">=1.0.0, <1.4.0".into(), built_in: "1.3.2".into(), built_in_digest: None }
+    }
+
+    fn image(hex: &str) -> String {
+        format!("ghcr.io/ctsite/icloud-vault@sha256:{}", hex.repeat(64 / hex.len()))
+    }
+
+    fn release(version: &str, hex: &str, requires: Option<&str>) -> ServiceRelease {
+        ServiceRelease {
+            version: version.into(),
+            image: image(hex),
+            size_bytes: 200,
+            requires_package: requires.map(str::to_string),
+            ..Default::default()
+        }
+    }
+
+    fn answered(releases: Vec<ServiceRelease>) -> Cache {
+        Cache {
+            checked_at: Some("2026-12-05T01:00:00Z".into()),
+            service_releases: releases,
+            default_image_size: Some(210),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn an_install_pulls_the_newest_release_that_fits() {
+        let c = answered(vec![release("1.3.4", "a", None), release("1.3.3", "b", None)]);
+        let pick = install_choice(&c, &package());
+        assert_eq!(pick.version, "1.3.4");
+        assert_eq!(pick.image(), image("a"), "by digest");
+        assert_eq!((pick.size_bytes, pick.fallback), (200, None));
+        assert_eq!(
+            pick.view(),
+            json!({ "version": "1.3.4", "reference": image("a"), "sizeBytes": 200, "source": "github", "reason": null })
+        );
+    }
+
+    #[test]
+    fn a_newer_release_this_package_cannot_run_is_passed_over() {
+        // Outside the range, then a release that needs a newer package: the next one down is pulled.
+        let c = answered(vec![
+            release("1.4.0", "c", None),
+            release("1.3.6", "d", Some("1.2.0")),
+            release("1.3.5", "e", Some("1.1.0")),
+            release("1.3.3", "b", None),
+        ]);
+        assert_eq!(install_choice(&c, &package()).version, "1.3.5");
+        let older = Package { supported: ">=1.0.0, <1.3.4".into(), ..package() };
+        assert_eq!(install_choice(&c, &older).version, "1.3.3");
+    }
+
+    #[test]
+    fn the_newest_is_by_semver_not_by_date() {
+        // A fix of an older line published after a newer release, in GitHub's order (newest first), and 1.3.10 after
+        // 1.3.9 (not as text).
+        let c = answered(vec![release("1.3.9", "a", None), release("1.3.10", "b", None), release("1.2.8", "c", None)]);
+        let pick = install_choice(&c, &package());
+        assert_eq!((pick.version.as_str(), pick.image()), ("1.3.10", image("b")));
+    }
+
+    #[test]
+    fn previews_and_other_images_are_never_pulled() {
+        let mut preview = release("1.3.9-beta.1", "a", None);
+        preview.version = "1.3.9-beta.1".into();
+        let mut tag = release("1.3.8", "b", None);
+        tag.image = "ghcr.io/ctsite/icloud-vault:1.3.8".into();
+        let mut elsewhere = release("1.3.7", "c", None);
+        elsewhere.image = elsewhere.image.replace("ctsite", "someone");
+        let c = answered(vec![preview, tag, elsewhere, release("1.3.3", "d", None)]);
+        assert_eq!(install_choice(&c, &package()).version, "1.3.3");
+    }
+
+    #[test]
+    fn the_built_in_version_when_github_cannot_be_asked() {
+        let built_in = |c: &Cache| {
+            let pick = install_choice(c, &package());
+            assert_eq!((pick.version.as_str(), pick.image().as_str()), ("1.3.2", "ghcr.io/ctsite/icloud-vault:1.3.2"));
+            pick.fallback.map(Fallback::code)
+        };
+        // Never asked.
+        assert_eq!(built_in(&Cache { service_releases: vec![release("1.3.4", "a", None)], ..Default::default() }), Some("unchecked"));
+        // The last check failed: an older answer is not used.
+        let mut c = answered(vec![release("1.3.4", "a", None)]);
+        c.error = Some(msg!("GitHub could not be reached"));
+        assert_eq!(built_in(&c), Some("unreachable"));
+        c.retry_at = Some(4_102_444_800);
+        c.error = Some(msg!("GitHub's rate limit was reached; checking again after {retryAt}", retryAt = "2100-01-01T00:00:00Z"));
+        assert_eq!(built_in(&c), Some("rate_limited"));
+        // GitHub answered, nothing fits (or nothing at all).
+        assert_eq!(built_in(&answered(vec![release("1.4.0", "c", None), release("1.3.6", "d", Some("9.0.0"))])), Some("none_fits"));
+        assert_eq!(built_in(&answered(Vec::new())), Some("none_fits"));
+        // With the size the registry told, and by digest when the build pinned one.
+        let pick = install_choice(&answered(Vec::new()), &package());
+        assert_eq!(pick.size_bytes, 210);
+        assert_eq!(pick.view()["source"], "package");
+        let pinned = Package { built_in_digest: Some(format!("sha256:{}", "f".repeat(64))), ..package() };
+        assert_eq!(install_choice(&answered(Vec::new()), &pinned).image(), image("f"));
+    }
+
+    #[test]
+    fn runs_reads_releases_as_the_update_check_does() {
+        // For this package, `runs` and `needs_package` agree.
+        let me = Package::this();
+        let c = Cache::default();
+        for r in [
+            release("0.1.5", "a", None),
+            release("0.1.5", "a", Some("0.0.1")),
+            release("0.1.5", "a", Some(&me.version)),
+            release("0.1.5", "a", Some("99.0.0")),
+            release("5.0.0", "a", None),
+            release("0.0.1", "a", None),
+        ] {
+            assert_eq!(runs(&r, &me), needs_package(&c, &r).is_none(), "{r:?}");
+        }
     }
 }

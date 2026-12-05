@@ -22,6 +22,7 @@ export const errorMessages = [
   msg('Nothing has changed'),
   msg('There is nothing to upgrade'),
   msg('Upgrade the package to {version} first'),
+  msg('The version to install is now {version}. Check it, then install again.'),
   msg('Check the fields marked in red'),
   msg('Something went wrong on the NAS: {error}'),
   msg('Docker reported an error: {error}'),
@@ -37,6 +38,12 @@ export const errorMessages = [
     'This folder already holds Vault for iCloud data (version {version}); the new container continues with it',
   ),
   msg('This folder already holds Vault for iCloud data; the new container continues with it'),
+  msg(
+    'This folder holds data of Vault for iCloud {version}, newer than {installs}, the newest version this package can install. Install a newer package first, or choose another folder.',
+  ),
+  msg(
+    "This folder holds data of Vault for iCloud {version}, newer than {installs}, the version built into this package, and GitHub can't be asked for a newer one right now. Try again later, or choose another folder.",
+  ),
   msg('This folder is not empty; Vault for iCloud adds its own files next to what is there'),
   msg("The run-as user can't write to this folder yet; the install gives it to that user"),
   msg('This folder does not exist. Create it in File Station, or choose another one.'),

@@ -120,10 +120,13 @@ pub fn route(req: &Req, store: &Store, user: &str) -> Result<Reply, ApiError> {
         ("PUT", ["service", "domain"]) => save_domain(req, store, &d),
         ("POST", ["service", kind @ ("start" | "stop" | "restart")]) => simple(store, &d, kind),
         ("DELETE", ["service"]) => simple(store, &d, "remove"),
-        ("GET", ["updates"]) => ok(updates::view(store, &current_version(&d))),
+        ("GET", ["updates"]) => ok(updates::view(store, &current_version(store, &d))),
         ("POST", ["updates", "check"]) => {
             updates::check(store);
-            ok(updates::view(store, &current_version(&d)))
+            if matches!(managed(&d, NAME), Ok(None)) {
+                updates::size_install(store);
+            }
+            ok(updates::view(store, &current_version(store, &d)))
         }
         ("POST", ["upgrades"]) => upgrades(req, store, &d),
         ("GET", ["jobs"]) => ok(json!({ "jobs": jobs::list(store, req.query("active") == Some("1")) })),
@@ -174,14 +177,14 @@ fn session(user: &str, d: &Docker) -> Value {
     })
 }
 
-/// The version the service runs, or the one an install would run.
-fn current_version(d: &Docker) -> String {
+/// The version the service runs, or the one an install would pull now.
+fn current_version(store: &Store, d: &Docker) -> String {
     managed(d, NAME)
         .ok()
         .flatten()
         .map(|i| service::version_of(&i))
         .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| service::DEFAULT_IMAGE.to_string())
+        .unwrap_or_else(|| updates::install_image(store).version)
 }
 
 fn conflict_none() -> ApiError {
@@ -190,6 +193,7 @@ fn conflict_none() -> ApiError {
 
 fn install(req: &Req, store: &Store, d: &Docker) -> Result<Reply, ApiError> {
     let cfg = req.config()?;
+    let shown = req.json()?["image"].as_str().map(str::to_string);
     d.version()?;
     if d.find(NAME)?.is_some() {
         return Err(ApiError::new(409, "conflict", msg!("The container already exists")));
@@ -198,7 +202,22 @@ fn install(req: &Req, store: &Store, d: &Docker) -> Result<Reply, ApiError> {
     let live = service::Live::new(d);
     let mac = service::remembered_mac(store, &live);
     let cfg = config::validate(cfg, &live, None, Some(mac))?;
-    let mut job = NewJob::page(store, "install", json!({ "config": cfg, "version": service::DEFAULT_IMAGE }));
+    // What the install pulls is chosen here and fixed in the job's params. The reference the page showed is only
+    // compared with it, never pulled.
+    let pick = updates::install_image(store);
+    if shown.is_some_and(|s| s != pick.image()) {
+        return Err(ApiError::new(
+            409,
+            "image_changed",
+            msg!("The version to install is now {version}. Check it, then install again.", version = &pick.version),
+        )
+        .with_details(json!({ "image": pick.view() })));
+    }
+    if let Some(m) = service::data_refusal(store, &cfg.folders.data, &pick) {
+        return Err(ApiError::field("folders.data", m));
+    }
+    let mut job = NewJob::page(store, "install", json!({ "config": cfg, "version": pick.version, "image": pick.image() }));
+    job.to = Some(pick.version.clone());
     job.address = cfg.network.dhcp();
     let jf = jobs::launch(store, lock, job)?;
     accepted(json!({ "jobId": jf.job.id }))

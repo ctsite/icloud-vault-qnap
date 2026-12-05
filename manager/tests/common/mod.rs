@@ -1171,6 +1171,26 @@ impl Env {
         }]);
     }
 
+    /// GitHub offers these releases of the service, in this order: (version, image digest, `Requires package:`). A
+    /// version with a `-` is a preview.
+    pub fn release_services(&self, releases: &[(&str, &str, Option<&str>)]) {
+        let list: Vec<Value> = releases
+            .iter()
+            .map(|(version, digest, requires)| {
+                let mut body = format!("New things.\n\nImage: `{REPO}@{digest}`\n");
+                if let Some(r) = requires {
+                    body.push_str(&format!("Requires package: {r}\n"));
+                }
+                json!({
+                    "tag_name": format!("v{version}"), "draft": false, "prerelease": version.contains('-'),
+                    "published_at": "2026-11-20T08:00:00Z",
+                    "html_url": format!("https://github.com/ctsite/icloud-vault/releases/tag/v{version}"), "body": body,
+                })
+            })
+            .collect();
+        self.github.state.lock().unwrap().service = Value::Array(list);
+    }
+
     /// GitHub offers the package's release `version` with the file `bytes`, published with `sha`.
     pub fn release_package(&self, version: &str, bytes: &[u8], sha: &str) {
         let file = format!("icloud-vault-qnap_{version}_x86_64.qpkg");
