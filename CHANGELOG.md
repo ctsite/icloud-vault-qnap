@@ -6,6 +6,25 @@ service it installs has its versions in
 [its changelog](https://github.com/ctsite/icloud-vault/blob/main/CHANGELOG.md).
 Each section is also the release's notes on GitHub.
 
+## 0.1.2 - Unreleased
+
+A new install pulls the newest Vault for iCloud this package can run,
+instead of the version built into the package.
+
+### Added
+
+- What a new install pulls. The install wizard asks GitHub for the service's
+  releases when it opens and installs the newest one this package can run
+  (inside its range of versions, needing no newer package, no preview), by
+  its digest, as an upgrade does. The summary shows that version; the
+  version built into the package is installed only when GitHub can't be
+  reached, its rate limit is reached, or no release fits, and the summary
+  says so. The install takes the version shown: when GitHub's answer
+  changed in the meantime, it asks to check again. A data folder last run
+  by a newer version than the one the install would pull is refused, with
+  the reason. Upgrades, applying settings, changes of ports, rollbacks and
+  package upgrades are unchanged.
+
 ## 0.1.1 - 2026-11-29
 
 The website can be opened by a domain name of your own, and new installs

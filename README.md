@@ -18,7 +18,7 @@ Vault for iCloud is a self-hosted Docker service that backs up the photos (and, 
 
 ## What the package does
 
-- **Install.** A setup wizard picks the shared folders for the service's data, cache and backups, the NAS user it runs as and, if you like, a folder of HTTPS certificates and other folders it may read; then where the website lives on your network. It pulls the service's image and creates the container.
+- **Install.** A setup wizard picks the shared folders for the service's data, cache and backups, the NAS user it runs as and, if you like, a folder of HTTPS certificates and other folders it may read; then where the website lives on your network. It pulls the newest release of the service this package can run, by its digest, and creates the container.
 - **Give the website an address.** Either the NAS's address with a port of its own (8484 by default), or an address of its own on your home network, fixed or from your router, so the website needs no port number and never clashes with other programs on the NAS. With a domain of your own, the page can open it by a name instead (`photos.example.com`), and checks where your DNS points that name.
 - **Manage.** A page on the QTS desktop shows the website's address and whether the service is running, its resource use and its log, starts, stops and restarts it, and changes the network, the folders or the user; changes are applied together by recreating the container, which switches back if the new one does not start.
 - **Upgrade safely.** An upgrade recreates the container with the new image and switches back to the previous one if it does not pass its health check within two minutes, putting the database back when the new version had changed it. The Vault for iCloud website asks the package for the same upgrade, so administrators can upgrade from there too, and for a change of its own ports, which the package applies the same way.
@@ -149,9 +149,11 @@ the page, the static manager and the package (QDK's `qbuild`, at a fixed
 commit) are each made in a throwaway container from the committed tree, and
 the package is unpacked again and checked. `--test` runs the manager's tests
 first; `scripts/build-qpkg.sh --help` lists the options, among them the
-service version the package installs by default
-(`ICVQ_DEFAULT_IMAGE`, `ICVQ_DEFAULT_DIGEST`) and the versions it can run
-(`ICVQ_SUPPORTED_IMAGES`).
+versions of the service it can run (`ICVQ_SUPPORTED_IMAGES`) and the
+version built into it (`ICVQ_DEFAULT_IMAGE`, `ICVQ_DEFAULT_DIGEST`). A new
+install pulls the newest release on GitHub inside that range (that this
+package can run); the built-in version is only what it falls back to when
+GitHub can't be asked or no release fits.
 
 ```sh
 scripts/build-qpkg.sh --test --out build

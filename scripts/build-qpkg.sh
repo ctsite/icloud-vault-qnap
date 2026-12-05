@@ -30,8 +30,8 @@
 #   ICVQ_NAME_PREFIX      the containers' name prefix (default icvq-build);
 #                         each is removed when it is done
 #   ICVQ_DEFAULT_IMAGE, ICVQ_DEFAULT_DIGEST, ICVQ_SUPPORTED_IMAGES
-#                         the service image the package installs and the
-#                         versions it can run (see manager/src/service.rs)
+#                         the service version built in (a new install's fallback)
+#                         and the versions it can run (see manager/src/service.rs)
 set -eu
 
 top=$(cd "$(dirname "$0")/.." && pwd -P)
