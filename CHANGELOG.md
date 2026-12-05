@@ -6,12 +6,21 @@ service it installs has its versions in
 [its changelog](https://github.com/ctsite/icloud-vault/blob/main/CHANGELOG.md).
 Each section is also the release's notes on GitHub.
 
-## 0.1.2 - Unreleased
+## 0.1.2 - 2026-12-05
 
-A new install pulls the newest Vault for iCloud this package can run,
-instead of the version built into the package.
+The package runs Vault for iCloud 0.2, and a new install pulls the newest
+Vault for iCloud this package can run, instead of the version built into
+the package.
 
 ### Added
+
+- Vault for iCloud 0.2: the package installs it and upgrades to it, and
+  runs Vault for iCloud 0.1.1 and later 0.1 and 0.2 versions. With an
+  earlier package, the page offers "Upgrade everything", which upgrades the
+  package first and then Vault for iCloud. Read Vault for iCloud 0.2.0's
+  notes before upgrading: after the upgrade it moves each iCloud account's
+  backup into an account folder, inside the backup folders the package
+  mounts.
 
 - What a new install pulls. The install wizard asks GitHub for the service's
   releases when it opens and installs the newest one this package can run
