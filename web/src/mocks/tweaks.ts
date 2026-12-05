@@ -4,7 +4,7 @@
  * `open(page, '', 'running', 'job-rolled-back')` in Playwright. A job tweak
  * holds a job at one moment (`frozenAt`), so the screen always looks the same.
  */
-import { copy, defaultConfig, iso, releases, upToDate, type MockDb } from './db'
+import { copy, defaultConfig, iso, releases, serviceRelease, upToDate, type MockDb } from './db'
 import { failureKey, startJob, totalMs } from './sim'
 
 import type { Config, JobKind } from '@/api/types'
@@ -93,6 +93,39 @@ export const tweaks: Record<string, (db: MockDb) => void> = {
       0,
     )
     db.updates.checkedAt = null
+  },
+  // What an install pulls (the package runs >=1.0.0, <1.4.0 and is 1.1.0; 1.3.2 is built in)
+  'install-newest-fits': (db) => {
+    db.serviceReleases = [
+      serviceRelease('1.4.0', '1.2.0'),
+      serviceRelease('1.3.4', null, 212_000_000),
+      serviceRelease('1.3.2'),
+    ]
+  },
+  'install-newest-out-of-range': (db) => {
+    db.serviceReleases = [serviceRelease('1.4.0'), serviceRelease('1.3.3'), serviceRelease('1.3.2')]
+  },
+  'install-needs-package': (db) => {
+    db.serviceReleases = [
+      serviceRelease('1.3.5', '1.2.0'),
+      serviceRelease('1.3.3'),
+      serviceRelease('1.3.2'),
+    ]
+  },
+  'install-none-fits': (db) => {
+    db.serviceReleases = [serviceRelease('1.4.0'), serviceRelease('1.3.5', '1.2.0')]
+  },
+  'install-github-down': (db) => {
+    db.github = 'down'
+  },
+  'install-rate-limited': (db) => {
+    db.github = 'limited'
+  },
+  'install-checking': (db) => {
+    db.github = 'slow'
+  },
+  'install-data-newer': (db) => {
+    db.existingData[defaultConfig.folders.data] = '1.3.5'
   },
   // The website
   'setup-done': (db) => {

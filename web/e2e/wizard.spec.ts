@@ -337,3 +337,117 @@ test('offers the folders of a removed container, and says their data is used', a
     page.getByRole('heading', { name: tr('The website has no administrator yet') }),
   ).toHaveCount(0)
 })
+
+/** Why an install pulls the version built into the package, one sentence for each reason. */
+const fallbacks = {
+  unchecked:
+    "GitHub hasn't answered yet, so the install uses {version}, the version built into this package.",
+  unreachable:
+    "GitHub couldn't be reached, so the install uses {version}, the version built into this package.",
+  rateLimited:
+    "GitHub's rate limit was reached, so the install uses {version}, the version built into this package.",
+  noneFits:
+    'No release on GitHub runs with this package, so the install uses {version}, the version built into it.',
+}
+
+async function expectNoFallback(page: Page, tr: Translate, version: string) {
+  for (const sentence of Object.values(fallbacks)) {
+    await expect(page.getByText(tr(sentence, { version }))).toHaveCount(0)
+  }
+}
+
+/** From the first step to the summary, with the suggested folders and network. */
+async function toSummary(page: Page, tr: Translate) {
+  await toNetwork(page, tr)
+  await expect(page.getByText(tr('This port is free')).first()).toBeVisible()
+  await page.getByRole('button', { name: tr('Next') }).click()
+  await expect(page.getByRole('heading', { name: tr('Check, then install') })).toBeVisible()
+}
+
+test('installs the newest release this package can run', async ({ page, tr }) => {
+  // GitHub has 1.4.0, outside the versions this package runs: 1.3.3 is the newest that fits.
+  await open(page, '', 'fresh', 'install-newest-out-of-range')
+  await toSummary(page, tr)
+  const version = page.getByText(tr('Vault for iCloud {version}', { version: '1.3.3' }), {
+    exact: true,
+  })
+  await expect(version).toBeVisible()
+  await expectNoFallback(page, tr, '1.3.3')
+  await page.getByRole('button', { name: tr('Install and start') }).click()
+  await expect(
+    page.getByRole('heading', {
+      name: tr('Installing Vault for iCloud {version}', { version: '1.3.3' }),
+    }),
+  ).toBeVisible()
+  await expect(page.getByText(tr('Vault for iCloud is installed'))).toBeVisible(slow)
+  await expect(
+    page.getByRole('heading', { name: tr('Vault for iCloud {version}', { version: '1.3.3' }) }),
+  ).toBeVisible()
+})
+
+test('passes over a release that needs a newer package', async ({ page, tr }) => {
+  await open(page, '', 'fresh', 'install-needs-package')
+  await toSummary(page, tr)
+  await expect(
+    page.getByText(tr('Vault for iCloud {version}', { version: '1.3.3' }), { exact: true }),
+  ).toBeVisible()
+  await expectNoFallback(page, tr, '1.3.3')
+})
+
+test('installs the version built into the package when GitHub cannot be asked', async ({
+  page,
+  tr,
+}) => {
+  const cases: [string, string][] = [
+    ['install-github-down', fallbacks.unreachable],
+    ['install-rate-limited', fallbacks.rateLimited],
+    ['install-none-fits', fallbacks.noneFits],
+  ]
+  for (const [tweak, why] of cases) {
+    await open(page, '', 'fresh', tweak)
+    await toSummary(page, tr)
+    await expect(
+      page.getByText(tr('Vault for iCloud {version}', { version: '1.3.2' }), { exact: true }),
+    ).toBeVisible()
+    await expect(page.getByText(tr(why, { version: '1.3.2' }))).toBeVisible()
+  }
+  await page.getByRole('button', { name: tr('Install and start') }).click()
+  await expect(
+    page.getByRole('heading', {
+      name: tr('Installing Vault for iCloud {version}', { version: '1.3.2' }),
+    }),
+  ).toBeVisible()
+})
+
+test('waits for GitHub at most 15 seconds', async ({ page, tr }) => {
+  await page.clock.install()
+  await open(page, '', 'fresh', 'install-checking')
+  await toSummary(page, tr)
+  const install = page.getByRole('button', { name: tr('Install and start') })
+  await expect(
+    page.getByText(tr('Checking for the newest version…'), { exact: true }),
+  ).toBeVisible()
+  await expect(install).toBeDisabled()
+  await page.clock.fastForward(15_000)
+  await expect(page.getByText(tr(fallbacks.unchecked, { version: '1.3.2' }))).toBeVisible()
+  await expect(install).toBeEnabled()
+  // The answer that comes later still counts: GitHub's 1.3.2, without the sentence.
+  await page.clock.fastForward(60_000)
+  await expect(page.getByText(tr(fallbacks.unchecked, { version: '1.3.2' }))).toHaveCount(0)
+})
+
+test('refuses a data folder last run by a newer version', async ({ page, tr }) => {
+  await open(page, '', 'fresh', 'install-data-newer')
+  await toSummary(page, tr)
+  await page.getByRole('button', { name: tr('Install and start') }).click()
+  await expect(page.getByRole('heading', { name: tr('Where things go on the NAS') })).toBeVisible()
+  await expect(folder(page, tr, 'Data')).toHaveAttribute('aria-invalid', 'true')
+  await expect(
+    page.getByText(
+      tr(
+        'This folder holds data of Vault for iCloud {version}, newer than {installs}, the newest version this package can install. Install a newer package first, or choose another folder.',
+        { version: '1.3.5', installs: '1.3.2' },
+      ),
+    ),
+  ).toBeVisible()
+})

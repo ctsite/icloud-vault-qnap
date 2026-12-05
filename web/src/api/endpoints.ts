@@ -32,7 +32,8 @@ export const endpoints = {
       query: { tail, level: errorsOnly ? 'error' : undefined },
       signal,
     }),
-  install: (config: Config) => api.post<Started>('/service', { config }),
+  /** `image`: the reference the page showed, which the manager compares with its choice. */
+  install: (config: Config, image?: string) => api.post<Started>('/service', { config, image }),
   apply: (config: Config) => api.put<Started>('/service/config', { config }),
   saveDomain: (domain: string) => api.put<{ domain: string }>('/service/domain', { domain }),
   start: () => api.post<Started>('/service/start'),

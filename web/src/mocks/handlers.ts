@@ -6,6 +6,7 @@
  */
 import { delay, http, HttpResponse, type HttpResponseResolver } from 'msw'
 
+import { dataRefusal, installImage } from './choice'
 import { copy, defaultConfig, iso, type MockDb } from './db'
 import { activeJob, addFolder, startJob, summary, tick, totalMs, viewJob, elapsed } from './sim'
 
@@ -506,11 +507,7 @@ function serviceBody(db: MockDb, now: number): Service {
     defaults: { ...copy(defaultConfig), network: { ...copy(defaultConfig.network), mac: db.mac } },
     previous: db.previous,
     previousKind: db.previous ? db.previousKind : null,
-    image: {
-      version: db.defaultImage.version,
-      reference: `ghcr.io/ctsite/icloud-vault:${db.defaultImage.version}`,
-      sizeBytes: db.defaultImage.sizeBytes,
-    },
+    image: installImage(db),
   }
 }
 
@@ -661,13 +658,37 @@ export function createHandlers(store: MockStore) {
           return fail(405, 'method_not_allowed', { key: msg('The request was not understood') })
         if (db.installed) return fail(409, 'conflict', { key: msg('The container already exists') })
         if (blocked) return blocked
-        const body = await readJson<{ config: Config }>(request)
+        const body = await readJson<{ config: Config; image?: string }>(request)
         const fields = validateConfig(db, body?.config)
         if (Object.keys(fields).length) {
           return fail(422, 'validation', { key: msg('Check the fields marked in red') }, { fields })
         }
+        // The choice of this moment goes into the job; the page's is only compared with it.
+        const image = installImage(db)
+        if (body?.image !== undefined && body.image !== image.reference) {
+          return fail(
+            409,
+            'image_changed',
+            {
+              key: msg('The version to install is now {version}. Check it, then install again.'),
+              args: { version: image.version },
+            },
+            { details: { image } },
+          )
+        }
+        const refusal = dataRefusal(db, normalizeFolder(body?.config?.folders.data ?? ''), image)
+        if (refusal) {
+          return fail(
+            422,
+            'validation',
+            { key: msg('Check the fields marked in red') },
+            { fields: { 'folders.data': refusal } },
+          )
+        }
         const job = startJob(db, {
           kind: 'install',
+          to: image.version,
+          image,
           config: body?.config ? normalized(body.config) : null,
         })
         return ok({ jobId: job.id }, 202)
@@ -743,12 +764,24 @@ export function createHandlers(store: MockStore) {
     http.post(
       `${base}/updates/check`,
       route(
-        ({ db, now }) => {
+        async ({ db, now }) => {
           if (db.failures.check) {
             db.updates.error = { key: msg('GitHub could not be reached') }
             return ok(db.updates)
           }
+          if (db.github === 'slow') await delay(60_000)
           db.updates.checkedAt = iso(now)
+          if (db.github === 'down') {
+            db.updates.error = { key: msg('GitHub could not be reached') }
+            return ok(db.updates)
+          }
+          if (db.github === 'limited') {
+            db.updates.error = {
+              key: msg("GitHub's rate limit was reached; checking again after {retryAt}"),
+              args: { retryAt: iso(now + 40 * 60_000) },
+            }
+            return ok(db.updates)
+          }
           db.updates.error = null
           return ok(db.updates)
         },

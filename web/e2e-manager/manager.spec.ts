@@ -6,9 +6,10 @@ import { expect, test } from '@playwright/test'
 
 /**
  * The page against the real manager (playwright.manager.config.ts): install
- * from the wizard, move the website to an address of its own, the ports the
- * website asks for, an upgrade that works, one that switches back, and a
- * domain name. One manager for the whole file, so the tests run in order.
+ * from the wizard (the release GitHub offers, 0.1.4, not the built-in 0.1.1),
+ * move the website to an address of its own, the ports the website asks for,
+ * an upgrade that works, one that switches back, and a domain name. One
+ * manager for the whole file, so the tests run in order.
  */
 test.describe.configure({ mode: 'serial' })
 
@@ -45,11 +46,13 @@ test('installs from the wizard with what the manager suggests', async ({ page })
   await expect(page.getByText('This port is free')).toHaveCount(2)
   await page.getByRole('button', { name: 'Next' }).click()
   await expect(page.getByText('/share/Container/icloud-vault/data', { exact: true })).toBeVisible()
+  // The newest release GitHub offers, not the version built into the package.
+  await expect(page.getByText('Vault for iCloud 0.1.4', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Install and start' }).click()
   await expect(page).toHaveURL(/#\/jobs\/j\d+/)
   await expect(page.getByText('Vault for iCloud is installed')).toBeVisible({ timeout: 30_000 })
   await page.goto('./')
-  await expect(page.getByRole('heading', { name: 'Vault for iCloud 0.1.1' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Vault for iCloud 0.1.4' })).toBeVisible()
   await expect(page.getByText('7KQ2-RM9X-HN3S', { exact: true })).toBeVisible()
 })
 
@@ -88,7 +91,7 @@ test('moves the website to a fixed address of its own, past one a device uses', 
 
 test('follows the change of ports the website asks for', async ({ page }) => {
   await page.goto('./')
-  await expect(page.getByRole('heading', { name: 'Vault for iCloud 0.1.1' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Vault for iCloud 0.1.4' })).toBeVisible()
   // The website asks for its web's own ports; with the test's short waits the change is over in
   // seconds, before the page's next look at the status, so the test opens its page (the job has
   // the request's id).
@@ -110,8 +113,15 @@ test('follows the change of ports the website asks for', async ({ page }) => {
 })
 
 test('upgrades the service', async ({ page }) => {
+  // The bridge offers the next release.
+  writeFileSync(flags().next, '')
   await page.goto('./')
-  await page.getByRole('button', { name: 'Check now' }).click()
+  await expect(async () => {
+    await page.getByRole('button', { name: 'Check now' }).click()
+    await expect(page.getByRole('button', { name: 'Upgrade the service' })).toBeVisible({
+      timeout: 2_000,
+    })
+  }).toPass()
   await page.getByRole('button', { name: 'Upgrade the service' }).click()
   await expect(page.getByRole('heading', { name: 'Upgrading to 0.1.5' })).toBeVisible()
   await expect(page.getByRole('status').filter({ hasText: 'Upgraded to 0.1.5' })).toBeVisible({

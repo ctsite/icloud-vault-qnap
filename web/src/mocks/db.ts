@@ -15,6 +15,7 @@ import type {
   Msg,
   NasUser,
   Ports,
+  ServiceRelease,
   Updates,
 } from '@/api/types'
 
@@ -85,6 +86,8 @@ export interface MockJob {
   result: JobResult | null
   /** The config an install or apply uses. */
   config: Config | null
+  /** The image an install pulls. */
+  image: string | null
   /** A change of ports: before and after. */
   ports: { from: Ports; to: Ports } | null
   /** Effects on the rest of the state, done once. */
@@ -100,7 +103,12 @@ export interface MockDb {
   speed: number
   access: Access
   manager: { version: string; supportedImages: string }
+  /** The version built into the package: what an install pulls when GitHub can't be asked. */
   defaultImage: { version: string; sizeBytes: number }
+  /** How GitHub answers the update check: as asked, not reached, rate limited, or not before a minute. */
+  github: 'ok' | 'down' | 'limited' | 'slow'
+  /** GitHub's releases of the service as the manager keeps them (what an install chooses from). */
+  serviceReleases: ServiceRelease[]
   installed: boolean
   container: Container | null
   config: Config | null
@@ -313,6 +321,30 @@ export function upToDate(
   }
 }
 
+/** A release of the service on GitHub, as the manager keeps it. */
+export function serviceRelease(
+  version: string,
+  requiresPackage: string | null = null,
+  sizeBytes = 208_000_000,
+): ServiceRelease {
+  return {
+    version,
+    publishedAt: '2026-11-20T08:00:00Z',
+    notesUrl: `https://github.com/ctsite/icloud-vault/releases/tag/v${version}`,
+    image: `ghcr.io/ctsite/icloud-vault@sha256:${releaseDigests[version] ?? releaseDigests['1.3.2']}`,
+    sizeBytes,
+    requiresPackage,
+  }
+}
+
+const releaseDigests: Record<string, string> = {
+  '1.3.2': '96ad41261ab9e927287e8d3916488e18b6205209457b476579fbc666b8dfc821',
+  '1.3.3': '74318d5df512833ff1cbb28c474e4d062ffeacea3b6c9c3767277d4a4d5f035f',
+  '1.3.4': 'e9a32891c57d6e5c133a5c27357a067889e27170b494a33dd1b9b1b8a340b91a',
+  '1.3.5': '15a01a5d8b752d26351d097e1976a057c79332c0e56ac2d8c91ed29c3e1bc14e',
+  '1.4.0': '28d3d47d52e4cb3897959345bdef00fadac3aff4bc8a60a12e4dd66cc76ff378',
+}
+
 export const releases = {
   package: {
     version: '1.2.0',
@@ -336,11 +368,17 @@ export const releases = {
 export function createDb(scenario: Scenario): MockDb {
   const now = Date.now()
   const base: MockDb = {
-    version: 4,
+    version: 5,
     speed: __MOCK_SPEED__,
     access: 'ok',
     manager: { version: '1.1.0', supportedImages: '>=1.0.0, <1.4.0' },
     defaultImage: { version: '1.3.2', sizeBytes: 210_000_000 },
+    github: 'ok',
+    // 1.4.0 needs a newer package: an install pulls 1.3.2, by digest.
+    serviceReleases: [
+      serviceRelease('1.4.0', '1.2.0', 206_000_000),
+      serviceRelease('1.3.2', null, 210_000_000),
+    ],
     installed: false,
     container: null,
     config: null,
@@ -393,6 +431,8 @@ export function createDb(scenario: Scenario): MockDb {
     case 'fresh':
       base.folders['/share/Container'] = ['container-station-data', 'homebridge']
       delete base.folders['/share/Container/icloud-vault']
+      // A package just installed has never asked GitHub.
+      base.updates.checkedAt = null
       return base
     case 'reinstall':
       base.previous = copy(defaultConfig)
@@ -440,7 +480,7 @@ export function loadDb(fallback: Scenario): MockDb {
     const text = window.sessionStorage.getItem(storageKey)
     if (text) {
       const db = JSON.parse(text) as MockDb
-      if (db.version === 4) return db
+      if (db.version === 5) return db
     }
   } catch {
     // Start over below.

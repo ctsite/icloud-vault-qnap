@@ -43,8 +43,11 @@ Tweaks (`src/mocks/tweaks.ts`) change the updates (`up-to-date`,
 for an address the router changed, `mapped`, `no-networks`, `probe-broken`,
 `port-8090-taken`), the domain name (`domain`, pointing at the website;
 `domain-elsewhere`, `domain-missing`, `domain-slow` for a resolver that does
-not answer, `domain-long`) and the folders (`more-folders`), hold a job at one
-moment for a screenshot
+not answer, `domain-long`), the folders (`more-folders`), what an install pulls
+(`install-newest-fits`, `install-newest-out-of-range`, `install-needs-package`,
+`install-none-fits`, `install-github-down`, `install-rate-limited`,
+`install-checking` for a GitHub that does not answer, `install-data-newer` for
+a data folder of a newer version), hold a job at one moment for a screenshot
 (`job-upgrading`, `job-upgrade-done`, `job-rolled-back`, `job-package-upgrading`,
 `job-installing`, `job-install-dhcp`, `job-applying`, `job-apply-done`,
 `job-apply-taken`, `job-ports`, …, and `held-<kind>-<reason>` for any job kind

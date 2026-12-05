@@ -185,7 +185,7 @@ function ContainerJob({
   const running = job.steps.find((step) => step.status === 'running')
   const title = final
     ? jobDoneTitle(t, job)
-    : jobRunningTitle(t, job, service.image?.version ?? job.to ?? '')
+    : jobRunningTitle(t, job, job.to ?? service.image?.version ?? '')
 
   let note: string | null = null
   if (!final) {

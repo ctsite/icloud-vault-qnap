@@ -110,10 +110,12 @@ fn serve_the_page() {
         .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../web/dist"));
     assert!(dist.join("index.html").exists(), "build the page first (npm run build in web/)");
     let env = Arc::new(Env::new());
-    // What the page will find: the service's update that works, then one that does not.
+    // What the page will find: the release an install pulls, then (each time the tests ask) the service's update that
+    // works and one that does not.
+    env.docker.offer(&format!("{REPO}@{DIGEST_C}"), Image { setup_code: true, ..Image::good("0.1.4").schema(4) });
     env.docker.offer(&format!("{REPO}@{DIGEST_A}"), Image::good("0.1.5").schema(5));
     env.docker.offer(&format!("{REPO}@{DIGEST_B}"), Image::good("0.1.6").schema(6).health(Health::Exit(1, Duration::from_millis(300))));
-    env.release_service("0.1.5", DIGEST_A, None);
+    env.release_service("0.1.4", DIGEST_C, None);
     env.lan_device("192.168.1.40", "a4:83:e7:12:9c:01");
     // The NAS's resolver knows one name, pointed at the fixed address the tests give the website.
     env.dns(json!({ "vault.example.com": ["192.168.1.50"] }));
@@ -125,10 +127,13 @@ fn serve_the_page() {
     std::thread::spawn(move || {
         let next = flags.dir.join("next-release");
         let ports = flags.dir.join("ask-ports");
+        let mut releases = [("0.1.5", DIGEST_A), ("0.1.6", DIGEST_B)].into_iter();
         loop {
             if next.exists() {
                 let _ = std::fs::remove_file(&next);
-                flags.release_service("0.1.6", DIGEST_B, None);
+                if let Some((version, digest)) = releases.next() {
+                    flags.release_service(version, digest, None);
+                }
             }
             if let Ok(text) = std::fs::read_to_string(&ports) {
                 let _ = std::fs::remove_file(&ports);

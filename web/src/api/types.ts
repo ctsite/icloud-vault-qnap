@@ -110,10 +110,19 @@ export interface Container {
   hostname: string
 }
 
+/** Why an install pulls the version built into the package instead of a release of GitHub's. */
+export type ImageFallback = 'unchecked' | 'unreachable' | 'rate_limited' | 'none_fits'
+
+/** What an install pulls now (docs/api.md, `GET /service` `image`). */
 export interface ImageInfo {
   version: string
+  /** The image, by digest (by tag only for a built-in version without one). */
   reference: string
+  /** 0 while the registry has not told it. */
   sizeBytes: number
+  /** `github`: the newest release this package can run; `package`: the version built into it. */
+  source: 'github' | 'package'
+  reason: ImageFallback | null
 }
 
 export interface Service {
@@ -141,6 +150,7 @@ export interface Session {
     arch: string
     protocol: number
     supportedImages: string
+    /** The version built into the package (what an install pulls is `Service.image`). */
     defaultImage: string
   }
   nas: { hostname: string; timezone: string }

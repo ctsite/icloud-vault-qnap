@@ -4,6 +4,7 @@
  * mock's speed). So a job goes on while the page reloads, and a held job
  * (`frozenAt`) always looks the same in a screenshot.
  */
+import { installImage } from './choice'
 import {
   copy,
   defaultConfig,
@@ -22,6 +23,7 @@ import type {
   Change,
   Config,
   Failure,
+  ImageInfo,
   Job,
   JobKind,
   JobLogEntry,
@@ -367,7 +369,7 @@ function packageScript(db: MockDb, to: string): Built {
   return { script: [download, verify, install, reload], outcome: 'succeeded', failure: null }
 }
 
-function installScript(db: MockDb, config: Config): Built {
+function installScript(db: MockDb, config: Config, image: ImageInfo): Built {
   const reason = db.failures.install
   const missing = [
     config.folders.data,
@@ -381,16 +383,10 @@ function installScript(db: MockDb, config: Config): Built {
     detail: missing.length
       ? m(msg('Created {count} folders'), { count: missing.length })
       : m(msg('Folders are ready')),
-    logStart: [
-      say(msg('Installing Vault for iCloud {version}'), { version: db.defaultImage.version }),
-    ],
+    logStart: [say(msg('Installing Vault for iCloud {version}'), { version: image.version })],
     logEnd: missing.map((path) => say(msg('Created the folder {path}'), { path })),
   }
-  const download = downloadStep(
-    `ghcr.io/ctsite/icloud-vault:${db.defaultImage.version}`,
-    db.defaultImage.sizeBytes,
-    reason,
-  )
+  const download = downloadStep(image.reference, image.sizeBytes || 210_000_000, reason)
   const later = [
     pending('create', msg('Create the container')),
     ...(dhcp(config) ? [pending('address', msg('Get an address from the router'))] : []),
@@ -814,6 +810,8 @@ export interface NewJob {
   to?: string | null
   plan?: JobPlan | null
   config?: Config | null
+  /** What an install pulls (the manager's choice when it was asked for). */
+  image?: ImageInfo | null
   /** A change of ports: before and after. */
   ports?: { from: Ports; to: Ports } | null
   startedAt?: number
@@ -823,6 +821,7 @@ export interface NewJob {
 /** Starts a job (adds it to the state). */
 export function startJob(db: MockDb, spec: NewJob): MockJob {
   const origin = spec.origin ?? 'page'
+  const image = spec.kind === 'install' ? (spec.image ?? installImage(db)) : null
   let built: Built
   switch (spec.kind) {
     case 'upgrade':
@@ -832,7 +831,11 @@ export function startJob(db: MockDb, spec: NewJob): MockJob {
       built = packageScript(db, spec.to ?? '')
       break
     case 'install':
-      built = installScript(db, spec.config ?? db.config ?? defaultConfig)
+      built = installScript(
+        db,
+        spec.config ?? db.config ?? defaultConfig,
+        image ?? installImage(db),
+      )
       break
     case 'apply':
       built = replaceScript(db, 'apply', spec.config ?? null, null)
@@ -849,7 +852,7 @@ export function startJob(db: MockDb, spec: NewJob): MockJob {
     kind: spec.kind,
     origin,
     from: spec.from ?? null,
-    to: spec.to ?? null,
+    to: spec.to ?? image?.version ?? null,
     plan: spec.plan ?? null,
     startedAt: spec.startedAt ?? Date.now(),
     frozenAt: spec.frozenAt ?? null,
@@ -858,6 +861,7 @@ export function startJob(db: MockDb, spec: NewJob): MockJob {
     failure: built.failure,
     result: null,
     config: spec.config ? copy(spec.config) : null,
+    image: image?.reference ?? null,
     ports: spec.ports ? copy(spec.ports) : null,
     applied: false,
     switched: false,
@@ -1134,6 +1138,7 @@ function finish(db: MockDb, job: MockJob, at: number): void {
         addFolder(db, path)
       }
       const existing = db.existingData[job.config.folders.data]
+      const version = job.to ?? db.defaultImage.version
       db.setupCode = existing ? null : setupCode
       db.container = {
         name: 'icloud-vault',
@@ -1144,19 +1149,14 @@ function finish(db: MockDb, job: MockJob, at: number): void {
         finishedAt: null,
         exitCode: null,
         restartCount: 0,
-        version: db.defaultImage.version,
-        image: `ghcr.io/ctsite/icloud-vault:${db.defaultImage.version}`,
+        version,
+        image: job.image ?? `ghcr.io/ctsite/icloud-vault:${version}`,
         hostname: hostnameFor(job.config.network.domain),
       }
-      db.logs = serviceLog(
-        at,
-        db.defaultImage.version,
-        job.config.network.httpPort,
-        db.setupCode !== null,
-      )
-      db.existingData[job.config.folders.data] = db.defaultImage.version
+      db.logs = serviceLog(at, version, job.config.network.httpPort, db.setupCode !== null)
+      db.existingData[job.config.folders.data] = version
       db.lease = dhcp(job.config) ? { ip: '192.168.1.57', since: at, moved: null } : null
-      job.result = { version: db.defaultImage.version }
+      job.result = { version }
       return
     }
     case 'apply':

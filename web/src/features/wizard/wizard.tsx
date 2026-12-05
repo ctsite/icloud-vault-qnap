@@ -1,12 +1,14 @@
+import type { TFunction } from 'i18next'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { FolderBrowser } from './folder-browser'
+import { useImageCheck } from './image-check'
 import { InstallSteps } from './install-steps'
 
 import { ApiError } from '@/api/client'
 import { endpoints } from '@/api/endpoints'
-import type { Config, Msg, Network } from '@/api/types'
+import type { Config, ImageFallback, ImageInfo, Msg, Network } from '@/api/types'
 import { navigate } from '@/app/route'
 import { usePage } from '@/app/state'
 import {
@@ -126,6 +128,9 @@ export function Wizard() {
   const users = useNasUsers()
   const networks = useNetworks()
   const notes = useFolderNotes(config)
+  // What an install pulls comes from GitHub's answer: ask for it now, so the summary has it.
+  const checkingImage = useImageCheck(refresh)
+  const image = checkingImage ? null : (service.image ?? null)
   // An own address is on the default network until another one is chosen.
   const fallbackIface = networks?.find((n) => n.default) ?? networks?.[0]
   const draft: NetworkDraft =
@@ -262,12 +267,16 @@ export function Wizard() {
     setCreating(true)
     setSubmitError(null)
     try {
-      const started = await endpoints.install({ ...normalized(config), network })
+      // The version on screen: the manager refuses when its choice has changed since.
+      const started = await endpoints.install({ ...normalized(config), network }, image?.reference)
       navigate({ name: 'job', id: started.jobId })
       await refresh()
     } catch (error) {
       if (!(error instanceof ApiError)) throw error
-      if (error.code === 'validation') {
+      if (error.code === 'image_changed') {
+        await refresh()
+        setSubmitError(error)
+      } else if (error.code === 'validation') {
         setServerFields(error.fields)
         setSubmitted(true)
         const fields = Object.keys(error.fields)
@@ -437,24 +446,41 @@ export function Wizard() {
           <div className="flex flex-wrap items-start gap-x-8 gap-y-6">
             <div className="flex min-w-0 flex-[1_1_560px] flex-col gap-5">
               <p className="text-[17px] leading-[26px]">
-                {url
-                  ? t(
-                      'Vault for iCloud {version} will run on this NAS, with its website at {url}; iCloud photos and files are backed up to {folder}, owned by {user}.',
-                      {
-                        version: service.image?.version ?? '',
-                        url,
-                        folder: config.folders.photos[0]?.host ?? '',
-                        user: config.user.name,
-                      },
-                    )
-                  : t(
-                      'Vault for iCloud {version} will run on this NAS, at an address the router gives; iCloud photos and files are backed up to {folder}, owned by {user}.',
-                      {
-                        version: service.image?.version ?? '',
-                        folder: config.folders.photos[0]?.host ?? '',
-                        user: config.user.name,
-                      },
-                    )}
+                {image
+                  ? url
+                    ? t(
+                        'Vault for iCloud {version} will run on this NAS, with its website at {url}; iCloud photos and files are backed up to {folder}, owned by {user}.',
+                        {
+                          version: image.version,
+                          url,
+                          folder: config.folders.photos[0]?.host ?? '',
+                          user: config.user.name,
+                        },
+                      )
+                    : t(
+                        'Vault for iCloud {version} will run on this NAS, at an address the router gives; iCloud photos and files are backed up to {folder}, owned by {user}.',
+                        {
+                          version: image.version,
+                          folder: config.folders.photos[0]?.host ?? '',
+                          user: config.user.name,
+                        },
+                      )
+                  : url
+                    ? t(
+                        'Vault for iCloud will run on this NAS, with its website at {url}; iCloud photos and files are backed up to {folder}, owned by {user}.',
+                        {
+                          url,
+                          folder: config.folders.photos[0]?.host ?? '',
+                          user: config.user.name,
+                        },
+                      )
+                    : t(
+                        'Vault for iCloud will run on this NAS, at an address the router gives; iCloud photos and files are backed up to {folder}, owned by {user}.',
+                        {
+                          folder: config.folders.photos[0]?.host ?? '',
+                          user: config.user.name,
+                        },
+                      )}
               </p>
               <Summary
                 config={config}
@@ -462,8 +488,7 @@ export function Wizard() {
                 domain={network.domain}
                 networkName={iface?.name ?? draft.iface}
                 subnet={iface?.subnet ?? null}
-                version={service.image?.version ?? ''}
-                sizeBytes={service.image?.sizeBytes ?? 0}
+                image={image}
                 onEdit={setStep}
               />
               {submitError ? (
@@ -488,6 +513,10 @@ export function Wizard() {
       </Main>
       <BottomBar label={t('Install steps')}>
         {waiting ? (
+          <p className="min-w-0 flex-1 text-sm" role="status">
+            {t('Checking…')}
+          </p>
+        ) : step === 2 && checkingImage ? (
           <p className="min-w-0 flex-1 text-sm" role="status">
             {t('Checking…')}
           </p>
@@ -526,7 +555,7 @@ export function Wizard() {
         ) : (
           <Button
             variant="primary"
-            disabled={creating}
+            disabled={creating || checkingImage}
             className="max-md:h-12 max-md:flex-1"
             onClick={() => void install()}
           >
@@ -544,8 +573,7 @@ function Summary({
   domain,
   networkName,
   subnet,
-  version,
-  sizeBytes,
+  image,
   onEdit,
 }: {
   config: Config
@@ -553,8 +581,8 @@ function Summary({
   domain: string
   networkName: string
   subnet: string | null
-  version: string
-  sizeBytes: number
+  /** What an install pulls; `null` while GitHub is asked. */
+  image: ImageInfo | null
   onEdit: (step: Step) => void
 }) {
   const { t } = useTranslation()
@@ -592,13 +620,30 @@ function Summary({
   return (
     <Card className="flex flex-col divide-y divide-border">
       <SummaryRow term={t('Version')}>
-        <span className="font-semibold">{t('Vault for iCloud {version}', { version })}</span>
-        <span className="text-cap text-muted-foreground">
-          {t(
-            "Downloaded from GitHub's package registry at the install, about {size}; the NAS needs internet access.",
-            { size: formatBytes(sizeBytes) },
-          )}
-        </span>
+        {image ? (
+          <>
+            <span className="font-semibold">
+              {t('Vault for iCloud {version}', { version: image.version })}
+            </span>
+            {image.reason ? (
+              <span className="text-cap text-muted-foreground">
+                {fallbackText(t, image.reason, image.version)}
+              </span>
+            ) : null}
+            <span className="text-cap text-muted-foreground">
+              {image.sizeBytes > 0
+                ? t(
+                    "Downloaded from GitHub's package registry at the install, about {size}; the NAS needs internet access.",
+                    { size: formatBytes(image.sizeBytes) },
+                  )
+                : t(
+                    "Downloaded from GitHub's package registry at the install; the NAS needs internet access.",
+                  )}
+            </span>
+          </>
+        ) : (
+          <span className="text-muted-foreground">{t('Checking for the newest version…')}</span>
+        )}
       </SummaryRow>
       <SummaryRow term={t('Network')} onEdit={() => onEdit(1)} editLabel={t('Edit the network')}>
         <span>{line}</span>
@@ -677,6 +722,32 @@ function Summary({
       </SummaryRow>
     </Card>
   )
+}
+
+/** Why the install pulls the version built into the package, in one quiet sentence. */
+function fallbackText(t: TFunction, reason: ImageFallback, version: string): string {
+  switch (reason) {
+    case 'unchecked':
+      return t(
+        "GitHub hasn't answered yet, so the install uses {version}, the version built into this package.",
+        { version },
+      )
+    case 'unreachable':
+      return t(
+        "GitHub couldn't be reached, so the install uses {version}, the version built into this package.",
+        { version },
+      )
+    case 'rate_limited':
+      return t(
+        "GitHub's rate limit was reached, so the install uses {version}, the version built into this package.",
+        { version },
+      )
+    case 'none_fits':
+      return t(
+        'No release on GitHub runs with this package, so the install uses {version}, the version built into it.',
+        { version },
+      )
+  }
 }
 
 function SummaryRow({

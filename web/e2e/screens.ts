@@ -446,6 +446,81 @@ export const screens: Screen[] = [
       await expect(page.getByRole('button', { name: tr('Install and start') })).toBeVisible()
     },
   },
+  // What an install pulls: the newest release this package can run, or the built-in version and why.
+  ...(
+    [
+      ['wizard-summary-newest', 'install-newest-fits', '1.3.4', null],
+      ['wizard-summary-older', 'install-newest-out-of-range', '1.3.3', null],
+      [
+        'wizard-summary-unreachable',
+        'install-github-down',
+        '1.3.2',
+        "GitHub couldn't be reached, so the install uses {version}, the version built into this package.",
+      ],
+      [
+        'wizard-summary-rate-limited',
+        'install-rate-limited',
+        '1.3.2',
+        "GitHub's rate limit was reached, so the install uses {version}, the version built into this package.",
+      ],
+      [
+        'wizard-summary-none-fits',
+        'install-none-fits',
+        '1.3.2',
+        'No release on GitHub runs with this package, so the install uses {version}, the version built into it.',
+      ],
+    ] as const
+  ).map(([name, tweak, version, why]): Screen => ({
+    name,
+    hash: '',
+    scenario: 'fresh',
+    tweaks: [tweak],
+    ready: async (page, tr) => {
+      await page.getByRole('button', { name: tr('Next') }).click()
+      await expect(page.getByText(tr('This port is free')).nth(1)).toBeVisible()
+      await page.getByRole('button', { name: tr('Next') }).click()
+      await expect(
+        page.getByText(tr('Vault for iCloud {version}', { version }), { exact: true }),
+      ).toBeVisible()
+      if (why) await expect(page.getByText(tr(why, { version }))).toBeVisible()
+      await expect(page.getByRole('button', { name: tr('Install and start') })).toBeEnabled()
+    },
+  })),
+  {
+    name: 'wizard-summary-checking',
+    hash: '',
+    scenario: 'fresh',
+    tweaks: ['install-checking'],
+    ready: async (page, tr) => {
+      await page.getByRole('button', { name: tr('Next') }).click()
+      await expect(page.getByText(tr('This port is free')).nth(1)).toBeVisible()
+      await page.getByRole('button', { name: tr('Next') }).click()
+      await expect(
+        page.getByText(tr('Checking for the newest version…'), { exact: true }),
+      ).toBeVisible()
+      await expect(page.getByRole('button', { name: tr('Install and start') })).toBeDisabled()
+    },
+  },
+  {
+    name: 'wizard-data-newer',
+    hash: '',
+    scenario: 'fresh',
+    tweaks: ['install-data-newer', 'install-github-down'],
+    ready: async (page, tr) => {
+      await page.getByRole('button', { name: tr('Next') }).click()
+      await expect(page.getByText(tr('This port is free')).nth(1)).toBeVisible()
+      await page.getByRole('button', { name: tr('Next') }).click()
+      await page.getByRole('button', { name: tr('Install and start') }).click()
+      await expect(
+        page.getByText(
+          tr(
+            "This folder holds data of Vault for iCloud {version}, newer than {installs}, the version built into this package, and GitHub can't be asked for a newer one right now. Try again later, or choose another folder.",
+            { version: '1.3.5', installs: '1.3.2' },
+          ),
+        ),
+      ).toBeVisible()
+    },
+  },
   {
     name: 'wizard-summary-own',
     hash: '',
