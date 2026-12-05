@@ -115,6 +115,9 @@ export const tweaks: Record<string, (db: MockDb) => void> = {
   'install-none-fits': (db) => {
     db.serviceReleases = [serviceRelease('1.4.0'), serviceRelease('1.3.5', '1.2.0')]
   },
+  'install-version-changes': (db) => {
+    db.arriving = serviceRelease('1.3.4', null, 212_000_000)
+  },
   'install-github-down': (db) => {
     db.github = 'down'
   },

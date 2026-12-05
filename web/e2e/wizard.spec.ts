@@ -419,6 +419,30 @@ test('installs the version built into the package when GitHub cannot be asked', 
   ).toBeVisible()
 })
 
+test('installs only the version it showed', async ({ page, tr }) => {
+  // Another check brings 1.3.4 in just as Install is pressed.
+  await open(page, '', 'fresh', 'install-version-changes')
+  await toSummary(page, tr)
+  const shown = (version: string) =>
+    page.getByText(tr('Vault for iCloud {version}', { version }), { exact: true })
+  await expect(shown('1.3.2')).toBeVisible()
+  const install = page.getByRole('button', { name: tr('Install and start') })
+  await install.click()
+  await expect(page.getByRole('alert')).toHaveText(
+    tr('The version to install is now {version}. Check it, then install again.', {
+      version: '1.3.4',
+    }),
+  )
+  await expect(shown('1.3.4')).toBeVisible()
+  await expect(page).not.toHaveURL(/#\/jobs\//)
+  await install.click()
+  await expect(
+    page.getByRole('heading', {
+      name: tr('Installing Vault for iCloud {version}', { version: '1.3.4' }),
+    }),
+  ).toBeVisible()
+})
+
 test('waits for GitHub at most 15 seconds', async ({ page, tr }) => {
   await page.clock.install()
   await open(page, '', 'fresh', 'install-checking')

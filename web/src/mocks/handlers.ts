@@ -663,6 +663,10 @@ export function createHandlers(store: MockStore) {
         if (Object.keys(fields).length) {
           return fail(422, 'validation', { key: msg('Check the fields marked in red') }, { fields })
         }
+        if (db.arriving) {
+          db.serviceReleases = [db.arriving, ...db.serviceReleases]
+          db.arriving = null
+        }
         // The choice of this moment goes into the job; the page's is only compared with it.
         const image = installImage(db)
         if (body?.image !== undefined && body.image !== image.reference) {

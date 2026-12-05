@@ -109,6 +109,8 @@ export interface MockDb {
   github: 'ok' | 'down' | 'limited' | 'slow'
   /** GitHub's releases of the service as the manager keeps them (what an install chooses from). */
   serviceReleases: ServiceRelease[]
+  /** A release another check brings in just as the install is asked for: the choice changes under the page. */
+  arriving: ServiceRelease | null
   installed: boolean
   container: Container | null
   config: Config | null
@@ -379,6 +381,7 @@ export function createDb(scenario: Scenario): MockDb {
       serviceRelease('1.4.0', '1.2.0', 206_000_000),
       serviceRelease('1.3.2', null, 210_000_000),
     ],
+    arriving: null,
     installed: false,
     container: null,
     config: null,

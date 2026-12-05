@@ -502,6 +502,28 @@ export const screens: Screen[] = [
     },
   },
   {
+    name: 'wizard-version-changed',
+    hash: '',
+    scenario: 'fresh',
+    tweaks: ['install-version-changes'],
+    ready: async (page, tr) => {
+      await page.getByRole('button', { name: tr('Next') }).click()
+      await expect(page.getByText(tr('This port is free')).nth(1)).toBeVisible()
+      await page.getByRole('button', { name: tr('Next') }).click()
+      await page.getByRole('button', { name: tr('Install and start') }).click()
+      await expect(
+        page.getByText(
+          tr('The version to install is now {version}. Check it, then install again.', {
+            version: '1.3.4',
+          }),
+        ),
+      ).toBeVisible()
+      await expect(
+        page.getByText(tr('Vault for iCloud {version}', { version: '1.3.4' }), { exact: true }),
+      ).toBeVisible()
+    },
+  },
+  {
     name: 'wizard-data-newer',
     hash: '',
     scenario: 'fresh',
