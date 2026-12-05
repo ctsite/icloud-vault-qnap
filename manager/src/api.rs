@@ -177,14 +177,17 @@ fn session(user: &str, d: &Docker) -> Value {
     })
 }
 
-/// The version the service runs, or the one an install would pull now.
+/// The version the service runs, or without a container the one an install would pull now.
 fn current_version(store: &Store, d: &Docker) -> String {
-    managed(d, NAME)
-        .ok()
-        .flatten()
-        .map(|i| service::version_of(&i))
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| updates::install_image(store).version)
+    match managed(d, NAME) {
+        Ok(None) => updates::install_image(store).version,
+        found => found
+            .ok()
+            .flatten()
+            .map(|i| service::version_of(&i))
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| service::DEFAULT_IMAGE.to_string()),
+    }
 }
 
 fn conflict_none() -> ApiError {
