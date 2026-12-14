@@ -374,7 +374,7 @@ at most).
 | `install` | `folders`: Prepare the folders · `download`: Download Vault for iCloud · `create`: Create the container · `verify`: Make sure it works; on failure a `remove` step (Remove the container that did not start) replaces what will not run |
 | `apply` | `stop`: Stop the current container and keep it aside · `create`: Create the container with the new settings · `verify`: Make sure it works · `cleanup`: Remove the old container; on failure the last becomes `rollback`: Switch back to the previous settings |
 | `ports` | `check`: Check the new ports · `stop`, `create`: Create the container with the new ports · `verify` · `cleanup`, as `apply` |
-| `upgrade` (origin `page`) | `download`: Download Vault for iCloud · `create`: Create the new container · `verify`: Make sure it works · `cleanup`: Remove the old container; on failure the last becomes `rollback`: Switch back to {version} |
+| `upgrade` (origin `page`) | `download`: Download Vault for iCloud · `create`: Create the new container · `verify`: Make sure it works · `cleanup`: Remove the old container (and the images of earlier versions, see [Upgrades](#upgrades)); on failure the last becomes `rollback`: Switch back to {version} |
 | `upgrade` (origin `service`) | as above, with `prepare`: Wait for Vault for iCloud to get ready, after `download` |
 | `package_upgrade` | `download`: Download the package · `verify`: Check the file · `install`: Install · `reload`: Reload this page |
 | `start` / `stop` / `restart` | `start`: Start the container / `stop`: Stop the container / `restart`: Restart the container |
@@ -820,12 +820,18 @@ Started on the page (`POST /upgrades`), the manager:
    and starts it (step `create`);
 3. waits up to 120 seconds for its health check (step `verify`, `progress`
    with the seconds);
-4. on success removes the old container (step `cleanup`). Otherwise it removes
-   the new one; puts the copy back when the new version changed the
-   database's structure (its `PRAGMA user_version` is greater), keeping the
-   changed file as `icloud-vault.db.failed-<to>`; gives the old container its
-   name and restart policy back and starts it (step `rollback`). The job ends
-   `rolled_back` with the reason.
+4. on success removes the old container and then the images of earlier
+   versions (step `cleanup`): every image of `ghcr.io/ctsite/icloud-vault` or
+   `docker.io/ctsite/icloud-vault`, named only there, other than the one the
+   new container runs. That is the version just replaced and any that earlier
+   packages, failed upgrades or a removed container left. It never forces:
+   Docker keeps an image a container uses, and one that is gone already is
+   fine. Otherwise it removes the new one; puts the copy back when the new
+   version changed the database's structure (its `PRAGMA user_version` is
+   greater), keeping the changed file as `icloud-vault.db.failed-<to>`; gives
+   the old container its name and restart policy back and starts it (step
+   `rollback`). The job ends `rolled_back` with the reason, and both images
+   stay.
 
 A pull that fails ends the job `failed` with nothing changed.
 
@@ -1067,6 +1073,7 @@ Every Msg key the manager sends, by where it appears. Placeholders as listed.
 - `Created the new container with the same settings ({version})`
 - `Started the new container; waiting for its health check`
 - `Removed the old container {name}`
+- `Removed the image of Vault for iCloud {version}`
 - `The new container stopped: out of memory`
 - `The new container stopped with exit code {exitCode}`
 - `The container stopped with exit code {exitCode}`

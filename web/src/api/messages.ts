@@ -200,6 +200,7 @@ export const logMessages = [
   msg('Created the new container with the same settings ({version})'),
   msg('Started the new container; waiting for its health check'),
   msg('Removed the old container {name}'),
+  msg('Removed the image of Vault for iCloud {version}'),
   msg('The new container stopped: out of memory'),
   msg('The new container stopped with exit code {exitCode}'),
   msg('The container stopped with exit code {exitCode}'),

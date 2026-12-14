@@ -92,7 +92,9 @@ iCloud sees it as `/certs`, and HTTPS is turned on on its website.
 The page checks GitHub when it opens and lists the service and the package
 with their current and new versions. **Upgrade** for the service pulls the
 release's image by its digest, recreates the container and checks it; if
-the new version fails, the previous container comes back. When a release of
+the new version fails, the previous container comes back. Once it passes,
+the old container and the images of earlier versions are removed, so
+upgrades don't fill the NAS with old images. When a release of
 the service needs a newer package, the page offers **Upgrade everything**:
 the package first, then the service.
 

@@ -4,7 +4,8 @@
 //! set to restart `no` (so it never starts at boot and fights for the port or the address) and renamed
 //! `icloud-vault-previous`; the new one is created and started under the name and must pass its health check. When it
 //! does not, the new one is removed, the database copy is put back if the new version changed the database's
-//! structure, and the old container gets its name and restart policy back and is started again.
+//! structure, and the old container gets its name and restart policy back and is started again. Once an upgrade's
+//! new container passed, the old one goes and so do the images of earlier versions; a failed one keeps both.
 //!
 //! A container with its own address joins a `qnet` network; with DHCP, Docker's start returns once the router has
 //! given it an address (about 40 seconds), which is a step of its own.
@@ -775,10 +776,16 @@ fn replace(ctx: &mut Ctx, d: &Docker, old: Value, mut r: Replace) -> Fin {
     ctx.file.protocol.restarted_at = Some(restarted.clone());
     let downtime = stopped_at.elapsed().as_secs();
 
-    // The old one goes.
+    // The old one goes, and after an upgrade the images of earlier versions.
     ctx.step("cleanup", "running");
     let _ = d.remove(&saved.id);
     ctx.log(msg!("Removed the old container {name}", name = PREVIOUS_NAME));
+    if r.kind == "upgrade" {
+        let running = d.inspect(&id).ok().flatten().and_then(|i| i["Image"].as_str().map(str::to_string)).unwrap_or_default();
+        for version in service::remove_earlier_images(d, &running) {
+            ctx.log(msg!("Removed the image of Vault for iCloud {version}", version = &version));
+        }
+    }
     ctx.step("cleanup", "done");
     ctx.log(msg!("Done"));
     match r.kind {

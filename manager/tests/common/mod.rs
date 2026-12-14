@@ -1,8 +1,9 @@
 //! Stand-ins for everything around the manager, and a way to run it as QTS's web server does.
 //!
 //! - `FakeDocker`: the Docker Engine API on a Unix socket, with containers whose health check passes, never passes,
-//!   runs out of memory or exits, as the image they run says, and `qnet` networks whose containers get a fixed
-//!   address or one from a router (after a moment, or never).
+//!   runs out of memory or exits, as the image they run says, `qnet` networks whose containers get a fixed
+//!   address or one from a router (after a moment, or never), and pulled images, one id per reference, that a
+//!   container keeps from being removed.
 //! - `qnetwork-tool`: a script that prints one virtual switch and answers ARP probes for the devices a test puts on
 //!   the network.
 //! - `FakeQts`: QTS's `authLogin.cgi` (sid `admin` is an administrator, `user` is not).
@@ -269,6 +270,14 @@ fn now_rfc3339() -> String {
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.123456789Z", rem / 3600, rem % 3600 / 60, rem % 60)
 }
 
+/// The id of the image a reference names: its own for every reference.
+pub fn image_id(reference: &str) -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    reference.hash(&mut h);
+    format!("sha256:{:064x}", h.finish())
+}
+
 /// A SQLite header with `user_version`.
 pub fn fake_db(path: &Path, user_version: u32) {
     let mut head = vec![0u8; 4096];
@@ -362,7 +371,7 @@ impl DockerState {
         json!({
             "Id": c.id,
             "Name": format!("/{}", c.name),
-            "Image": format!("sha256:{}", c.image.len()),
+            "Image": image_id(&c.image),
             // Docker names a container without a host name after its id.
             "Config": { "Image": c.image, "Env": c.body["Env"], "Labels": labels, "Tty": false,
                         "Hostname": c.body["Hostname"].as_str().map(str::to_string).unwrap_or_else(|| c.id.chars().take(12).collect()) },
@@ -616,6 +625,34 @@ fn docker_answer(st: &Mutex<DockerState>, req: &Request) -> Response {
                 None => Response::json(404, json!({ "message": "No such image" })),
             }
         }
+        ("GET", ["images", "json"]) => {
+            let list: Vec<Value> = s
+                .local
+                .iter()
+                .map(|(r, img)| {
+                    let (tags, digests) = if r.contains('@') { (vec![], vec![r.clone()]) } else { (vec![r.clone()], vec![]) };
+                    json!({ "Id": image_id(r), "RepoTags": tags, "RepoDigests": digests,
+                            "Labels": { "org.opencontainers.image.version": img.version } })
+                })
+                .collect();
+            Response::json(200, json!(list))
+        }
+        ("DELETE", ["images", name]) => {
+            let name = decode(name);
+            let Some(reference) = s.local.keys().find(|r| **r == name || image_id(r) == name).cloned() else {
+                return Response::json(404, json!({ "message": format!("No such image: {name}") }));
+            };
+            if let Some(c) = s.ctrs.iter().find(|c| c.image == reference) {
+                let state = if c.running { "running" } else { "stopped" };
+                let message = format!(
+                    "conflict: unable to delete {name} (must be forced) - image is being used by {state} container {}",
+                    &c.id[..12]
+                );
+                return Response::json(409, json!({ "message": message }));
+            }
+            s.local.remove(&reference);
+            Response::json(200, json!([{ "Untagged": reference }, { "Deleted": image_id(&reference) }]))
+        }
         _ => Response::json(404, json!({ "message": format!("page not found: {} {}", req.method, req.path) })),
     }
 }
@@ -700,6 +737,37 @@ impl FakeDocker {
     }
     pub fn pulls(&self) -> Vec<String> {
         self.state.lock().unwrap().pulls.clone()
+    }
+    /// The references of the images there are, sorted.
+    pub fn images(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.state.lock().unwrap().local.keys().cloned().collect();
+        v.sort();
+        v
+    }
+    /// An image that is there already (as an earlier package or another program left it).
+    pub fn put_image(&self, reference: &str, image: Image) {
+        self.state.lock().unwrap().local.insert(reference.into(), image);
+    }
+    /// A stopped container of someone else's on `reference`, which must be there.
+    pub fn stopped_container(&self, name: &str, reference: &str) {
+        let mut s = self.state.lock().unwrap();
+        s.next += 1;
+        let id = format!("{:064x}", 0xbeef000u64 + s.next as u64);
+        s.ctrs.push(Ctr {
+            id,
+            name: name.into(),
+            image: reference.into(),
+            body: json!({ "Image": reference, "Labels": {} }),
+            restart: "no".into(),
+            running: false,
+            status: "exited".into(),
+            exit_code: 0,
+            oom: false,
+            started: None,
+            started_at: String::new(),
+            restart_count: 0,
+            address: String::new(),
+        });
     }
     /// (name, image, running, restart policy) of every container.
     pub fn containers(&self) -> Vec<(String, String, bool, String)> {

@@ -205,6 +205,20 @@ impl Docker {
         self.get_opt(&format!("/images/{}/json", enc(image)))
     }
 
+    /// The images, as `GET /images/json` lists them (`Id`, `RepoTags`, `RepoDigests`, `Labels`).
+    pub fn images(&self) -> Result<Vec<Value>> {
+        Ok(self.get("/images/json")?.as_array().cloned().unwrap_or_default())
+    }
+
+    /// Removes an image, never forced: Docker refuses one a container uses (a stopped one too) or one that is also
+    /// named in another repository. One that is gone already is fine.
+    pub fn remove_image(&self, id: &str) -> Result<()> {
+        match self.call("DELETE", &format!("/images/{}", enc(id)), None) {
+            Err(e) if e.is_not_found() => Ok(()),
+            r => r.map(drop),
+        }
+    }
+
     pub fn network(&self, name: &str) -> Result<Option<Value>> {
         self.get_opt(&format!("/networks/{}", enc(name)))
     }

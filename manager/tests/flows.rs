@@ -512,6 +512,8 @@ fn a_port_taken_after_the_check_fails_the_install() {
 fn settings_are_applied_by_a_new_container_and_put_back_when_it_fails() {
     let env = Env::new();
     env.install();
+    let left = format!("{REPO}@{DIGEST_C}");
+    env.docker.put_image(&left, Image::good("0.1.0"));
     let token = env.token();
     let mut cfg = env.config();
     assert_eq!(env.page("PUT", "/service/config", Some(json!({ "config": cfg }))).1["error"]["code"], "no_changes");
@@ -531,6 +533,7 @@ fn settings_are_applied_by_a_new_container_and_put_back_when_it_fails() {
     assert!(env.docker.env_of("icloud-vault").contains(&"ICV_PUBLIC_HTTP_PORT=8500".to_string()));
     assert_eq!(env.token(), token, "the secret stays with the service");
     assert_eq!(env.docker.containers().len(), 1);
+    assert_eq!(env.docker.images(), [format!("{REPO}:0.1.1"), left], "applying settings removes no image");
 
     // A setting the new container cannot run with: the previous settings come back.
     env.docker.behave(&format!("{REPO}:0.1.1"), Image { fails_on_port: Some(8600), ..Image::good("0.1.1") });
@@ -612,6 +615,19 @@ fn upgrade_to(env: &Env, version: &str, digest: &str, image: Image) -> Value {
     env.wait_job(v["data"]["jobId"].as_str().unwrap())
 }
 
+/// The versions whose images a job removed, sorted.
+fn removed_images(job: &Value) -> Vec<String> {
+    let mut v: Vec<String> = job["log"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["msg"]["key"] == "Removed the image of Vault for iCloud {version}")
+        .filter_map(|e| e["msg"]["args"]["version"].as_str().map(str::to_string))
+        .collect();
+    v.sort();
+    v
+}
+
 #[test]
 fn an_upgrade_replaces_the_container() {
     let env = Env::new();
@@ -632,6 +648,7 @@ fn an_upgrade_replaces_the_container() {
         "Created the new container with the same settings ({version})",
         "Passed the health check",
         "Removed the old container {name}",
+        "Removed the image of Vault for iCloud {version}",
         "Done",
     ] {
         assert!(keys.contains(&k.to_string()), "{k} in {keys:?}");
@@ -639,6 +656,8 @@ fn an_upgrade_replaces_the_container() {
     let c = env.docker.containers();
     assert_eq!(c.len(), 1, "the old container is gone");
     assert_eq!(c[0].1, format!("{REPO}@{DIGEST_A}"));
+    assert_eq!(removed_images(&job), ["0.1.1"]);
+    assert_eq!(env.docker.images(), [format!("{REPO}@{DIGEST_A}")], "and so is the old version's image");
     assert_eq!(env.token(), token);
     assert_eq!(schema_of(&env.data_folder().join("icloud-vault-0.1.1.db")), Some(4), "the copy made before");
     assert!(env.docker.pulls().contains(&format!("{REPO}@{DIGEST_A}")));
@@ -646,6 +665,30 @@ fn an_upgrade_replaces_the_container() {
     assert_eq!(v["data"]["service"]["current"], "0.1.5");
     assert_eq!(v["data"]["service"]["available"], Value::Null);
     assert_eq!(env.page("POST", "/upgrades", Some(json!({ "target": "service" }))).1["error"]["code"], "no_update");
+}
+
+#[test]
+fn an_upgrade_removes_only_the_projects_images_nothing_uses() {
+    let env = Env::new();
+    env.install();
+    // Left by earlier packages, on both registries (Docker lists Docker Hub's without docker.io/).
+    let ghcr = format!("{REPO}@{DIGEST_C}");
+    let hub = format!("ctsite/icloud-vault@{DIGEST_B}");
+    env.docker.put_image(&ghcr, Image::good("0.1.2"));
+    env.docker.put_image(&hub, Image::good("0.1.3"));
+    // One a stopped container of someone else's runs, and another project's.
+    let used = format!("{REPO}@sha256:{}", "d".repeat(64));
+    let other = format!("homebridge/homebridge@sha256:{}", "e".repeat(64));
+    env.docker.put_image(&used, Image::good("0.1.4"));
+    env.docker.put_image(&other, Image::good("2026-12-03"));
+    env.docker.stopped_container("someone-else", &used);
+
+    let job = upgrade_to(&env, "0.1.5", DIGEST_A, Image::good("0.1.5").schema(5));
+    assert_eq!(job["status"], "succeeded", "{job}");
+    assert_eq!(removed_images(&job), ["0.1.1", "0.1.2", "0.1.3"]);
+    let mut kept = vec![format!("{REPO}@{DIGEST_A}"), used, other];
+    kept.sort();
+    assert_eq!(env.docker.images(), kept);
 }
 
 #[test]
@@ -678,6 +721,8 @@ fn a_failed_upgrade_switches_back_and_puts_the_database_back() {
         (c[0].0.as_str(), c[0].1.as_str(), c[0].2, c[0].3.as_str()),
         ("icloud-vault", "ghcr.io/ctsite/icloud-vault:0.1.1", true, "unless-stopped")
     );
+    assert_eq!(removed_images(&job), Vec::<String>::new());
+    assert_eq!(env.docker.images(), [format!("{REPO}:0.1.1"), format!("{REPO}@{DIGEST_B}")], "a failed upgrade removes no image");
     // The old version wrote its own schema again when it started; the changed file was kept aside.
     assert_eq!(schema_of(&env.data_folder().join("icloud-vault.db.failed-0.1.5")), Some(9));
 }

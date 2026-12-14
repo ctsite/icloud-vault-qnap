@@ -71,6 +71,47 @@ pub fn allowed_image(image: &str) -> Option<(String, String)> {
     Some((repo.to_string(), digest.to_string()))
 }
 
+/// Whether a name of an image (`repository:tag` or `repository@digest`, as `GET /images/json` lists them) is in one of
+/// the project's repositories. Docker lists Docker Hub's images without `docker.io/`.
+fn project_name(name: &str) -> bool {
+    let repo = match name.split_once('@') {
+        Some((repo, _)) => repo,
+        None => name.rsplit_once(':').map_or(name, |(repo, _)| repo),
+    };
+    ALLOWED_REPOSITORIES.iter().any(|r| *r == repo || r.strip_prefix("docker.io/") == Some(repo))
+}
+
+/// An image of the project's other than `keep`: it has names, and every one is in the project's repositories.
+fn earlier_image(i: &Value, keep: &str) -> bool {
+    let names: Vec<&str> = ["RepoTags", "RepoDigests"]
+        .iter()
+        .flat_map(|k| i[*k].as_array().into_iter().flatten())
+        .filter_map(Value::as_str)
+        .filter(|n| !n.starts_with("<none>"))
+        .collect();
+    i["Id"].as_str().is_some_and(|id| id != keep) && !names.is_empty() && names.iter().all(|n| project_name(n))
+}
+
+/// After an upgrade: removes the project's images other than `keep`, the one the container runs now. That is the
+/// version the upgrade replaced and any that earlier packages (which never removed one), failed upgrades or removed
+/// installs left behind. Docker refuses to remove one a container uses. Returns the versions removed.
+pub fn remove_earlier_images(d: &Docker, keep: &str) -> Vec<String> {
+    if keep.is_empty() {
+        return Vec::new();
+    }
+    let Ok(images) = d.images() else { return Vec::new() };
+    images
+        .iter()
+        .filter(|i| earlier_image(i, keep))
+        .filter_map(|i| {
+            let id = i["Id"].as_str()?;
+            d.remove_image(id).ok()?;
+            let version = i["Labels"]["org.opencontainers.image.version"].as_str().filter(|v| !v.is_empty());
+            Some(version.map_or_else(|| id.trim_start_matches("sha256:").chars().take(12).collect(), str::to_string))
+        })
+        .collect()
+}
+
 /// The managed container with `name`, inspected.
 pub fn managed(d: &Docker, name: &str) -> docker::Result<Option<Value>> {
     let Some(l) = d.find(name)? else { return Ok(None) };
@@ -681,5 +722,25 @@ mod tests {
         assert!(allowed_image("ghcr.io/ctsite/icloud-vault@sha256:abc").is_none());
         assert_eq!(reference_string(REPOSITORY, "0.1.0"), "ghcr.io/ctsite/icloud-vault:0.1.0");
         assert_eq!(reference_string(REPOSITORY, &d), format!("ghcr.io/ctsite/icloud-vault@{d}"));
+    }
+
+    #[test]
+    fn earlier_images_are_the_projects_only() {
+        let d = "sha256:".to_string() + &"a".repeat(64);
+        let image = |tags: Value, digests: Value| json!({ "Id": "sha256:old", "RepoTags": tags, "RepoDigests": digests });
+        let earlier = |i: Value| earlier_image(&i, "sha256:now");
+        assert!(earlier(image(json!([]), json!([format!("ghcr.io/ctsite/icloud-vault@{d}")]))));
+        assert!(earlier(image(json!(["<none>:<none>"]), json!([format!("ghcr.io/ctsite/icloud-vault@{d}")]))));
+        assert!(earlier(image(json!(["ghcr.io/ctsite/icloud-vault:0.1.1"]), json!([format!("ghcr.io/ctsite/icloud-vault@{d}")]))));
+        // Docker Hub's, as Docker lists them and in full.
+        assert!(earlier(image(json!([]), json!([format!("ctsite/icloud-vault@{d}")]))));
+        assert!(earlier(image(json!(["docker.io/ctsite/icloud-vault:0.2.0"]), json!([]))));
+        // Another project's, or one also named elsewhere.
+        assert!(!earlier(image(json!([]), json!([format!("ghcr.io/evil/icloud-vault@{d}")]))));
+        assert!(!earlier(image(json!(["homebridge/homebridge:latest"]), json!([]))));
+        assert!(!earlier(image(json!(["mine:test"]), json!([format!("ghcr.io/ctsite/icloud-vault@{d}")]))));
+        assert!(!earlier(image(json!(["<none>:<none>"]), json!(["<none>@<none>"]))));
+        // The one the container runs.
+        assert!(!earlier_image(&image(json!([]), json!([format!("ghcr.io/ctsite/icloud-vault@{d}")])), "sha256:old"));
     }
 }

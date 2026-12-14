@@ -266,6 +266,7 @@ function upgradeScript(db: MockDb, from: string, to: string, origin: 'page' | 's
       ms: 1 * s,
       logEnd: [
         say(msg('Removed the old container {name}'), { name: 'icloud-vault-previous' }),
+        say(msg('Removed the image of Vault for iCloud {version}'), { version: from }),
         say(msg('Done')),
       ],
     })

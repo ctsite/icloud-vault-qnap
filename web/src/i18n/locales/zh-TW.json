@@ -348,6 +348,7 @@
   "Remove this backup folder": "移除這個備份資料夾",
   "Removed the container that did not start": "移除沒有啟動的容器",
   "Removed the container {name}; the folders were kept": "已移除容器{name}，資料夾都保留",
+  "Removed the image of Vault for iCloud {version}": "移除 Vault for iCloud {version}的映像檔",
   "Removed the new container and gave {name} its name back": "移除新容器，把{name}改回原名",
   "Removed the old container {name}": "移除舊容器{name}",
   "Removing the container": "正在移除容器",
