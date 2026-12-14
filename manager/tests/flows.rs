@@ -671,22 +671,27 @@ fn an_upgrade_replaces_the_container() {
 fn an_upgrade_removes_only_the_projects_images_nothing_uses() {
     let env = Env::new();
     env.install();
-    // Left by earlier packages, on both registries (Docker lists Docker Hub's without docker.io/).
+    // Left by earlier packages, on both registries (Docker lists Docker Hub's without docker.io/), one with two tags
+    // and one named in both: Docker removes neither by its id.
     let ghcr = format!("{REPO}@{DIGEST_C}");
     let hub = format!("ctsite/icloud-vault@{DIGEST_B}");
     env.docker.put_image(&ghcr, Image::good("0.1.2"));
+    env.docker.name_image(&ghcr, &format!("{REPO}:0.1.2"));
+    env.docker.name_image(&ghcr, &format!("{REPO}:latest"));
     env.docker.put_image(&hub, Image::good("0.1.3"));
-    // One a stopped container of someone else's runs, and another project's.
+    env.docker.name_image(&hub, &format!("{REPO}:0.1.3"));
+    // One a stopped container of someone else's runs, which keeps its names, and another project's.
     let used = format!("{REPO}@sha256:{}", "d".repeat(64));
     let other = format!("homebridge/homebridge@sha256:{}", "e".repeat(64));
     env.docker.put_image(&used, Image::good("0.1.4"));
+    env.docker.name_image(&used, &format!("{REPO}:0.1.4"));
     env.docker.put_image(&other, Image::good("2026-12-03"));
     env.docker.stopped_container("someone-else", &used);
 
     let job = upgrade_to(&env, "0.1.5", DIGEST_A, Image::good("0.1.5").schema(5));
     assert_eq!(job["status"], "succeeded", "{job}");
     assert_eq!(removed_images(&job), ["0.1.1", "0.1.2", "0.1.3"]);
-    let mut kept = vec![format!("{REPO}@{DIGEST_A}"), used, other];
+    let mut kept = vec![format!("{REPO}@{DIGEST_A}"), used, format!("{REPO}:0.1.4"), other];
     kept.sort();
     assert_eq!(env.docker.images(), kept);
 }

@@ -8,6 +8,7 @@
 use crate::http::{self, Body, Head};
 use crate::util::enc;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
@@ -210,10 +211,17 @@ impl Docker {
         Ok(self.get("/images/json")?.as_array().cloned().unwrap_or_default())
     }
 
-    /// Removes an image, never forced: Docker refuses one a container uses (a stopped one too) or one that is also
-    /// named in another repository. One that is gone already is fine.
-    pub fn remove_image(&self, id: &str) -> Result<()> {
-        match self.call("DELETE", &format!("/images/{}", enc(id)), None) {
+    /// The ids of the images containers use, stopped ones too.
+    pub fn used_images(&self) -> Result<HashSet<String>> {
+        let v = self.get("/containers/json?all=1")?;
+        Ok(v.as_array().into_iter().flatten().filter_map(|c| c["ImageID"].as_str()).map(str::to_string).collect())
+    }
+
+    /// Removes an image by its id, or one of its names, never forced. Docker refuses one a container uses (a stopped
+    /// one too), and by its id one with more than one tag or with names in more than one repository; by one of
+    /// several names only the name goes. One that is gone already is fine.
+    pub fn remove_image(&self, name: &str) -> Result<()> {
+        match self.call("DELETE", &format!("/images/{}", enc(name)), None) {
             Err(e) if e.is_not_found() => Ok(()),
             r => r.map(drop),
         }

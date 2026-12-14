@@ -81,31 +81,43 @@ fn project_name(name: &str) -> bool {
     ALLOWED_REPOSITORIES.iter().any(|r| *r == repo || r.strip_prefix("docker.io/") == Some(repo))
 }
 
-/// An image of the project's other than `keep`: it has names, and every one is in the project's repositories.
-fn earlier_image(i: &Value, keep: &str) -> bool {
-    let names: Vec<&str> = ["RepoTags", "RepoDigests"]
+/// An image's names, as `GET /images/json` lists them: its tags, then its digests.
+fn image_names(i: &Value) -> Vec<&str> {
+    ["RepoTags", "RepoDigests"]
         .iter()
         .flat_map(|k| i[*k].as_array().into_iter().flatten())
         .filter_map(Value::as_str)
         .filter(|n| !n.starts_with("<none>"))
-        .collect();
+        .collect()
+}
+
+/// An image of the project's other than `keep`: it has names, and every one is in the project's repositories.
+fn earlier_image(i: &Value, keep: &str) -> bool {
+    let names = image_names(i);
     i["Id"].as_str().is_some_and(|id| id != keep) && !names.is_empty() && names.iter().all(|n| project_name(n))
 }
 
 /// After an upgrade: removes the project's images other than `keep`, the one the container runs now. That is the
 /// version the upgrade replaced and any that earlier packages (which never removed one), failed upgrades or removed
-/// installs left behind. Docker refuses to remove one a container uses. Returns the versions removed.
+/// installs left behind; one a container uses (a stopped one too) stays. Docker removes an image by its id only when
+/// it has one tag at most, so each loses its names in turn, tags first, and the last one takes the image along.
+/// Returns the versions removed.
 pub fn remove_earlier_images(d: &Docker, keep: &str) -> Vec<String> {
     if keep.is_empty() {
         return Vec::new();
     }
-    let Ok(images) = d.images() else { return Vec::new() };
+    let (Ok(images), Ok(used)) = (d.images(), d.used_images()) else { return Vec::new() };
     images
         .iter()
-        .filter(|i| earlier_image(i, keep))
+        .filter(|i| earlier_image(i, keep) && !i["Id"].as_str().is_some_and(|id| used.contains(id)))
         .filter_map(|i| {
             let id = i["Id"].as_str()?;
-            d.remove_image(id).ok()?;
+            for name in image_names(i) {
+                d.remove_image(name).ok()?;
+            }
+            if d.inspect_image(id).ok()?.is_some() {
+                return None;
+            }
             let version = i["Labels"]["org.opencontainers.image.version"].as_str().filter(|v| !v.is_empty());
             Some(version.map_or_else(|| id.trim_start_matches("sha256:").chars().take(12).collect(), str::to_string))
         })
@@ -740,6 +752,7 @@ mod tests {
         assert!(!earlier(image(json!(["homebridge/homebridge:latest"]), json!([]))));
         assert!(!earlier(image(json!(["mine:test"]), json!([format!("ghcr.io/ctsite/icloud-vault@{d}")]))));
         assert!(!earlier(image(json!(["<none>:<none>"]), json!(["<none>@<none>"]))));
+        assert!(!earlier(image(json!(null), json!(null))));
         // The one the container runs.
         assert!(!earlier_image(&image(json!([]), json!([format!("ghcr.io/ctsite/icloud-vault@{d}")])), "sha256:old"));
     }

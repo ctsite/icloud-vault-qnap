@@ -824,14 +824,16 @@ Started on the page (`POST /upgrades`), the manager:
    versions (step `cleanup`): every image of `ghcr.io/ctsite/icloud-vault` or
    `docker.io/ctsite/icloud-vault`, named only there, other than the one the
    new container runs. That is the version just replaced and any that earlier
-   packages, failed upgrades or a removed container left. It never forces:
-   Docker keeps an image a container uses, and one that is gone already is
-   fine. Otherwise it removes the new one; puts the copy back when the new
-   version changed the database's structure (its `PRAGMA user_version` is
-   greater), keeping the changed file as `icloud-vault.db.failed-<to>`; gives
-   the old container its name and restart policy back and starts it (step
-   `rollback`). The job ends `rolled_back` with the reason, and both images
-   stay.
+   packages, failed upgrades or a removed container left. One a container
+   uses (a stopped one too) stays. The others lose their names one by one,
+   tags first, never forced, and the last name takes the image along: Docker
+   removes an image by its id only when one tag at most names it. One that is
+   gone already is fine. Otherwise it removes the new one; puts the copy
+   back when the new version changed the database's structure (its
+   `PRAGMA user_version` is greater), keeping the changed file as
+   `icloud-vault.db.failed-<to>`; gives the old container its name and
+   restart policy back and starts it (step `rollback`). The job ends
+   `rolled_back` with the reason, and both images stay.
 
 A pull that fails ends the job `failed` with nothing changed.
 

@@ -2,8 +2,8 @@
 //!
 //! - `FakeDocker`: the Docker Engine API on a Unix socket, with containers whose health check passes, never passes,
 //!   runs out of memory or exits, as the image they run says, `qnet` networks whose containers get a fixed
-//!   address or one from a router (after a moment, or never), and pulled images, one id per reference, that a
-//!   container keeps from being removed.
+//!   address or one from a router (after a moment, or never), and pulled images, one id per reference they were
+//!   pulled by, with other names a test gives them, removed as Docker 27 removes them.
 //! - `qnetwork-tool`: a script that prints one virtual switch and answers ARP probes for the devices a test puts on
 //!   the network.
 //! - `FakeQts`: QTS's `authLogin.cgi` (sid `admin` is an administrator, `user` is not).
@@ -14,7 +14,7 @@
 #![allow(dead_code)]
 
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::os::unix::net::UnixListener;
@@ -230,8 +230,12 @@ struct DockerState {
     ctrs: Vec<Ctr>,
     /// Images the registry has (by reference).
     registry: HashMap<String, Image>,
-    /// Images pulled.
+    /// Images pulled, by the reference each was pulled by (its id comes from it).
     local: HashMap<String, Image>,
+    /// Other names of images in `local` (name → the reference the image is kept under), and the references whose own
+    /// name went while other names were left: Docker keeps an image until its last name goes.
+    aliases: HashMap<String, String>,
+    unnamed: HashSet<String>,
     pull_error: Option<String>,
     creates: Vec<Value>,
     pulls: Vec<String>,
@@ -270,6 +274,15 @@ fn now_rfc3339() -> String {
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.123456789Z", rem / 3600, rem % 3600 / 60, rem % 60)
 }
 
+/// Whether Docker removes an image with these names by its id, unforced: one tag at most, all in one repository.
+fn single_reference(names: &[String]) -> bool {
+    let repo = |n: &String| match n.split_once('@') {
+        Some((r, _)) => r.to_string(),
+        None => n.rsplit_once(':').map_or(n.as_str(), |(r, _)| r).to_string(),
+    };
+    names.iter().filter(|n| !n.contains('@')).count() <= 1 && names.iter().map(repo).collect::<HashSet<_>>().len() <= 1
+}
+
 /// The id of the image a reference names: its own for every reference.
 pub fn image_id(reference: &str) -> String {
     use std::hash::{DefaultHasher, Hash, Hasher};
@@ -295,6 +308,24 @@ pub fn schema_of(path: &Path) -> Option<u32> {
 impl DockerState {
     fn find(&self, key: &str) -> Option<usize> {
         self.ctrs.iter().position(|c| c.id == key || c.name == key || (key.len() >= 12 && c.id.starts_with(key)))
+    }
+
+    /// The reference an image is kept under, from any of its names or its id.
+    fn image_ref(&self, name: &str) -> Option<String> {
+        if let Some(r) = self.aliases.get(name) {
+            return Some(r.clone());
+        }
+        self.local.keys().find(|r| (**r == name && !self.unnamed.contains(*r)) || image_id(r) == name).cloned()
+    }
+
+    /// An image's names: the reference it is kept under (unless that name went) and its other names, sorted.
+    fn image_names(&self, reference: &str) -> Vec<String> {
+        let mut v: Vec<String> = self.aliases.iter().filter(|(_, r)| *r == reference).map(|(n, _)| n.clone()).collect();
+        if !self.unnamed.contains(reference) {
+            v.push(reference.to_string());
+        }
+        v.sort();
+        v
     }
 
     fn image_of(&self, c: &Ctr) -> Image {
@@ -399,8 +430,8 @@ impl DockerState {
             })
             .unwrap_or_default();
         let ports = if c.running { ports } else { Vec::new() };
-        json!({ "Id": c.id, "Names": [format!("/{}", c.name)], "State": c.status, "Labels": c.body["Labels"], "Ports": ports,
-                "NetworkSettings": { "Networks": c.endpoint() } })
+        json!({ "Id": c.id, "Names": [format!("/{}", c.name)], "ImageID": image_id(&c.image), "State": c.status,
+                "Labels": c.body["Labels"], "Ports": ports, "NetworkSettings": { "Networks": c.endpoint() } })
     }
 }
 
@@ -601,6 +632,7 @@ fn docker_answer(st: &Mutex<DockerState>, req: &Request) -> Response {
             match s.registry.get(&image).cloned() {
                 Some(img) => {
                     s.local.insert(image.clone(), img);
+                    s.unnamed.remove(&image);
                     let lines = [
                         json!({ "status": format!("Pulling from {repo}"), "id": tag }),
                         json!({ "status": "Pulling fs layer", "id": "l1" }),
@@ -620,8 +652,8 @@ fn docker_answer(st: &Mutex<DockerState>, req: &Request) -> Response {
         }
         ("GET", ["images", name, "json"]) => {
             let name = decode(name);
-            match s.local.get(&name) {
-                Some(_) => Response::json(200, json!({ "Size": 230_000_000u64 })),
+            match s.image_ref(&name) {
+                Some(r) => Response::json(200, json!({ "Id": image_id(&r), "Size": 230_000_000u64 })),
                 None => Response::json(404, json!({ "message": "No such image" })),
             }
         }
@@ -630,28 +662,51 @@ fn docker_answer(st: &Mutex<DockerState>, req: &Request) -> Response {
                 .local
                 .iter()
                 .map(|(r, img)| {
-                    let (tags, digests) = if r.contains('@') { (vec![], vec![r.clone()]) } else { (vec![r.clone()], vec![]) };
+                    let (digests, tags): (Vec<String>, Vec<String>) = s.image_names(r).into_iter().partition(|n| n.contains('@'));
                     json!({ "Id": image_id(r), "RepoTags": tags, "RepoDigests": digests,
                             "Labels": { "org.opencontainers.image.version": img.version } })
                 })
                 .collect();
             Response::json(200, json!(list))
         }
+        // As Docker 27 does it, unforced: by its id, an image goes with all its names, unless a container uses it or it
+        // is not a single reference (more than one tag, or names in more than one repository); by one of several names,
+        // only the name goes; by its last name, the image goes unless a container uses it.
         ("DELETE", ["images", name]) => {
             let name = decode(name);
-            let Some(reference) = s.local.keys().find(|r| **r == name || image_id(r) == name).cloned() else {
+            let Some(reference) = s.image_ref(&name) else {
                 return Response::json(404, json!({ "message": format!("No such image: {name}") }));
             };
-            if let Some(c) = s.ctrs.iter().find(|c| c.image == reference) {
-                let state = if c.running { "running" } else { "stopped" };
-                let message = format!(
-                    "conflict: unable to delete {name} (must be forced) - image is being used by {state} container {}",
-                    &c.id[..12]
-                );
-                return Response::json(409, json!({ "message": message }));
+            let names = s.image_names(&reference);
+            let id = image_id(&reference);
+            let by_id = name == id;
+            if by_id || names.len() == 1 {
+                if let Some(c) = s.ctrs.iter().find(|c| c.image == reference || names.contains(&c.image)) {
+                    let state = if c.running { "running" } else { "stopped" };
+                    let message = format!(
+                        "conflict: unable to delete {name} (must be forced) - image is being used by {state} container {}",
+                        &c.id[..12]
+                    );
+                    return Response::json(409, json!({ "message": message }));
+                }
+                if by_id && !single_reference(&names) {
+                    let message = format!(
+                        "conflict: unable to delete {} (must be forced) - image is referenced in multiple repositories",
+                        &id[7..19]
+                    );
+                    return Response::json(409, json!({ "message": message }));
+                }
+                s.local.remove(&reference);
+                s.aliases.retain(|_, r| *r != reference);
+                s.unnamed.remove(&reference);
+                let mut done: Vec<Value> = names.iter().map(|n| json!({ "Untagged": n })).collect();
+                done.push(json!({ "Deleted": id }));
+                return Response::json(200, json!(done));
             }
-            s.local.remove(&reference);
-            Response::json(200, json!([{ "Untagged": reference }, { "Deleted": image_id(&reference) }]))
+            if s.aliases.remove(&name).is_none() {
+                s.unnamed.insert(reference);
+            }
+            Response::json(200, json!([{ "Untagged": name }]))
         }
         _ => Response::json(404, json!({ "message": format!("page not found: {} {}", req.method, req.path) })),
     }
@@ -738,11 +793,18 @@ impl FakeDocker {
     pub fn pulls(&self) -> Vec<String> {
         self.state.lock().unwrap().pulls.clone()
     }
-    /// The references of the images there are, sorted.
+    /// The names of the images there are, sorted.
     pub fn images(&self) -> Vec<String> {
-        let mut v: Vec<String> = self.state.lock().unwrap().local.keys().cloned().collect();
+        let s = self.state.lock().unwrap();
+        let mut v: Vec<String> = s.local.keys().flat_map(|r| s.image_names(r)).collect();
         v.sort();
         v
+    }
+    /// Another name for an image that is there: a tag, or the same image from the other registry.
+    pub fn name_image(&self, reference: &str, name: &str) {
+        let mut s = self.state.lock().unwrap();
+        assert!(s.local.contains_key(reference), "no image {reference}");
+        s.aliases.insert(name.into(), reference.into());
     }
     /// An image that is there already (as an earlier package or another program left it).
     pub fn put_image(&self, reference: &str, image: Image) {
