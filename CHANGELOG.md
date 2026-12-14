@@ -6,14 +6,17 @@ service it installs has its versions in
 [its changelog](https://github.com/ctsite/icloud-vault/blob/main/CHANGELOG.md).
 Each section is also the release's notes on GitHub.
 
-## 0.1.3 - Unreleased
+## 0.1.3 - 2026-12-14
+
+Upgrades of Vault for iCloud no longer leave the earlier versions' images
+on the NAS.
 
 ### Fixed
 
 - Upgrades leave no old images behind. Once the new version passes its
   health check, the package removes the image of the version it replaced,
   along with any that earlier packages left after their upgrades (about
-  250 MB each). It removes only Vault for iCloud's own images, and only
+  260 MB each). It removes only Vault for iCloud's own images, and only
   ones no container uses; a failed upgrade keeps both versions, as before.
 
 ## 0.1.2 - 2026-12-05
