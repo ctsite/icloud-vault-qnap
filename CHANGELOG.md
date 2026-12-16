@@ -6,6 +6,11 @@ service it installs has its versions in
 [its changelog](https://github.com/ctsite/icloud-vault/blob/main/CHANGELOG.md).
 Each section is also the release's notes on GitHub.
 
+## 0.1.4 - 2026-12-16
+
+The package's icons in App Center and the mark on its management page are
+the refreshed safe dial that Vault for iCloud shows from 0.2.1.
+
 ## 0.1.3 - 2026-12-14
 
 Upgrades of Vault for iCloud no longer leave the earlier versions' images
