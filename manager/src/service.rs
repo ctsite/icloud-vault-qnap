@@ -780,10 +780,12 @@ mod tests {
         unsafe {
             std::env::set_var("ICVQ_IMAGE_REPOSITORY", "127.0.0.1:5000/acme/vault");
             std::env::set_var("ICVQ_CONTAINER_NAME", "vault-under-test");
+            std::env::set_var("ICVQ_PUBLISH_ADDRESS", "127.0.0.1");
         }
         assert_eq!(repositories(), ALLOWED_REPOSITORIES);
         assert_eq!(config::name(), "icloud-vault");
         assert_eq!(config::previous_name(), "icloud-vault-previous");
+        assert_eq!(config::publish_address(), None);
     }
 
     #[test]

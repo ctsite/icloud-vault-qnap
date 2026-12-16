@@ -1230,14 +1230,18 @@ What the manager does beyond the contract above, for whoever changes it
   scratch host, `ICVQ_QTS_AUTH`, `ICVQ_GITHUB_API`, `ICVQ_REGISTRY`,
   `ICVQ_QNETWORK_TOOL`, `ICVQ_TEST_*`, such as `ICVQ_TEST_DNS`, a JSON file
   of names and addresses that stands in for the resolver); release builds
-  ignore them. Two of them let a debug build run against a real Docker
+  ignore them. Three of them let a debug build run against a real Docker
   daemon that has other containers and images: `ICVQ_CONTAINER_NAME` names
   the service's container (and `<name>-previous` the one an upgrade keeps
-  aside) instead of `icloud-vault`, and `ICVQ_IMAGE_REPOSITORY`, a
+  aside) instead of `icloud-vault`; `ICVQ_IMAGE_REPOSITORY`, a
   repository of a registry on loopback (`127.0.0.1:<port>/<path>` or
   `localhost:<port>/<path>`), replaces the project's two repositories in
   everything that names an image: the `Image:` lines it accepts, the pulls,
-  and the images an upgrade removes afterwards. `ICVQ_DATA`,
+  and the images an upgrade removes afterwards; and `ICVQ_PUBLISH_ADDRESS`,
+  a loopback IP address (in `127.0.0.0/8`, or `::1`), is the address every
+  container the manager makes publishes its ports on, instead of every
+  address of the NAS (any other value is ignored; a container with its own
+  address publishes nothing either way). `ICVQ_DATA`,
   `ICVQ_DOCKER_SOCK` and `ICVQ_CS_DOCKER_SOCK` work in every build.
 
 ## Security headers

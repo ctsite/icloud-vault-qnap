@@ -41,6 +41,20 @@ pub fn previous_name() -> &'static str {
     PREVIOUS.get_or_init(|| format!("{}-previous", name()))
 }
 
+/// The address of the NAS the container's ports are published on: none (every address), or in a debug build the
+/// loopback address `ICVQ_PUBLISH_ADDRESS` gives (the tests' container on a NAS that is in use, reachable from the NAS
+/// only). A release build publishes on every address.
+pub fn publish_address() -> Option<&'static str> {
+    static ADDRESS: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    ADDRESS.get_or_init(|| loopback_address(crate::util::test_env("ICVQ_PUBLISH_ADDRESS"))).as_deref()
+}
+
+/// The switch's value when it is a loopback IP address (127.0.0.0/8 or ::1), as Docker takes it; else none.
+fn loopback_address(switch: Option<String>) -> Option<String> {
+    let ip: std::net::IpAddr = switch?.parse().ok()?;
+    ip.is_loopback().then(|| ip.to_string())
+}
+
 /// The container's name from the switch's value: one Docker accepts (`[a-zA-Z0-9][a-zA-Z0-9_.-]+`, short enough to
 /// take `-previous`), else `icloud-vault`.
 fn container_name(switch: Option<String>) -> String {
@@ -510,8 +524,20 @@ pub struct Make<'a> {
     pub limits: Option<&'a Value>,
 }
 
-/// The body of `POST /containers/create`.
+/// The body of `POST /containers/create`, its ports published on [`publish_address`].
 pub fn create_body(m: &Make) -> Value {
+    create_body_on(m, publish_address())
+}
+
+/// One port of the NAS for a port of the container: on every address of the NAS, or on `address` only.
+fn binding(port: u16, address: Option<&str>) -> Value {
+    match address {
+        Some(ip) => json!([{ "HostIp": ip, "HostPort": port.to_string() }]),
+        None => json!([{ "HostPort": port.to_string() }]),
+    }
+}
+
+fn create_body_on(m: &Make, address: Option<&str>) -> Value {
     let c = m.config;
     let n = &c.network;
     let mut mounts = vec![
@@ -571,8 +597,8 @@ pub fn create_body(m: &Make) -> Value {
         _ => {
             let (nas_http, nas_https) = n.public_ports();
             host_config["PortBindings"] = json!({
-                http: [{ "HostPort": nas_http.to_string() }],
-                https: [{ "HostPort": nas_https.to_string() }],
+                http: binding(nas_http, address),
+                https: binding(nas_https, address),
             });
             // The ports people use, when they are not the ones the service listens on (its redirects and links).
             if nas_http != n.http_port {
@@ -793,6 +819,56 @@ pub(crate) mod tests {
         c.network.ip = String::new();
         let body = make(&c, "qnet-dhcp-bond0-icv");
         assert_eq!(body["NetworkingConfig"]["EndpointsConfig"]["qnet-dhcp-bond0-icv"], json!({ "MacAddress": "02:42:5e:7a:21:0c" }));
+    }
+
+    #[test]
+    fn only_a_loopback_address_is_a_publish_address() {
+        let take = |v: &str| loopback_address(Some(v.to_string()));
+        for (v, want) in [("127.0.0.1", "127.0.0.1"), ("127.8.9.10", "127.8.9.10"), ("::1", "::1"), ("0:0:0:0:0:0:0:1", "::1")] {
+            assert_eq!(take(v).as_deref(), Some(want), "{v}");
+        }
+        for v in [
+            "",
+            "0.0.0.0",
+            "::",
+            "10.0.0.1",
+            "192.168.1.20",
+            "128.0.0.1",
+            "::ffff:127.0.0.1",
+            "localhost",
+            "127.1",
+            " 127.0.0.1",
+            "127.0.0.1:8080",
+            "[::1]",
+            "127.0.0.1/8",
+        ] {
+            assert_eq!(take(v), None, "{v:?}");
+        }
+        assert_eq!(loopback_address(None), None);
+    }
+
+    #[test]
+    fn a_publish_address_binds_every_port_to_it() {
+        let mut c = cfg();
+        c.network.nas_http_port = Some(9000);
+        let make = |c: &Config, network: Option<&str>, address: Option<&str>| {
+            create_body_on(&Make { config: c, image: "i", token: "t", manager_url: "u", network, limits: None }, address)
+        };
+        let body = make(&c, None, Some("127.0.0.1"));
+        let bindings = body["HostConfig"]["PortBindings"].as_object().unwrap();
+        assert_eq!(bindings.len(), 2);
+        assert_eq!(bindings["8484/tcp"], json!([{ "HostIp": "127.0.0.1", "HostPort": "9000" }]));
+        assert_eq!(bindings["8485/tcp"], json!([{ "HostIp": "127.0.0.1", "HostPort": "8485" }]));
+        assert_eq!(make(&c, None, Some("::1"))["HostConfig"]["PortBindings"]["8484/tcp"][0]["HostIp"], "::1");
+        // Without it, every address, as before.
+        let body = make(&c, None, None);
+        assert_eq!(body["HostConfig"]["PortBindings"]["8484/tcp"], json!([{ "HostPort": "9000" }]));
+        assert_eq!(body["HostConfig"]["PortBindings"]["8485/tcp"], json!([{ "HostPort": "8485" }]));
+        assert_eq!(body, create_body(&Make { config: &c, image: "i", token: "t", manager_url: "u", network: None, limits: None }));
+        // An own address maps nothing.
+        c.network.mode = Mode::Own;
+        c.network.iface = "bond0".into();
+        assert!(make(&c, Some("qnet-dhcp-bond0-icv"), Some("127.0.0.1"))["HostConfig"].get("PortBindings").is_none());
     }
 
     #[test]
