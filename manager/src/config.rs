@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 use std::io;
 
 pub const SHARE: &str = "/share";
-pub const NAME: &str = "icloud-vault";
-pub const PREVIOUS_NAME: &str = "icloud-vault-previous";
+/// The service's container, and its host name when it has no domain name.
+pub const DEFAULT_NAME: &str = "icloud-vault";
 pub const LABEL_MANAGED: &str = "icloud-vault-qnap.managed";
 pub const LABEL_CONFIG: &str = "icloud-vault-qnap.config";
 pub const MAX_PHOTO_FOLDERS: usize = 8;
@@ -27,6 +27,31 @@ pub const SHARED_PORTS: (u16, u16) = (8484, 8485);
 pub const STOP_TIMEOUT: u32 = 60;
 /// The longest host name Linux gives a container.
 const MAX_HOSTNAME: usize = 64;
+
+/// The name of the service's container: `icloud-vault`, or in a debug build the one `ICVQ_CONTAINER_NAME` gives (the
+/// tests' container on a daemon that runs other containers too). A release build always has `icloud-vault`.
+pub fn name() -> &'static str {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| container_name(crate::util::test_env("ICVQ_CONTAINER_NAME")))
+}
+
+/// The name an upgrade or a change of settings keeps the old container under: [`name`] and `-previous`.
+pub fn previous_name() -> &'static str {
+    static PREVIOUS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PREVIOUS.get_or_init(|| format!("{}-previous", name()))
+}
+
+/// The container's name from the switch's value: one Docker accepts (`[a-zA-Z0-9][a-zA-Z0-9_.-]+`, short enough to
+/// take `-previous`), else `icloud-vault`.
+fn container_name(switch: Option<String>) -> String {
+    let ok = |n: &str| {
+        let b = n.as_bytes();
+        (2..=128).contains(&b.len())
+            && b[0].is_ascii_alphanumeric()
+            && b.iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'))
+    };
+    switch.filter(|n| ok(n)).unwrap_or_else(|| DEFAULT_NAME.to_string())
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -410,7 +435,7 @@ pub fn hostname_for(domain: &str) -> String {
     if !domain.is_empty() && domain.len() <= MAX_HOSTNAME && net::domain_problem(domain).is_none() {
         domain.to_string()
     } else {
-        NAME.to_string()
+        DEFAULT_NAME.to_string()
     }
 }
 
@@ -602,6 +627,20 @@ pub fn new_token() -> io::Result<String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn the_tests_name_the_container() {
+        assert_eq!(container_name(None), "icloud-vault");
+        assert_eq!(container_name(Some("vault-under-test".into())), "vault-under-test");
+        assert_eq!(container_name(Some("Vault_2.test".into())), "Vault_2.test");
+        for bad in ["", "v", "-vault", ".vault", "vault test", "vault/test", "vault:test", &"v".repeat(129)] {
+            assert_eq!(container_name(Some(bad.to_string())), "icloud-vault", "{bad}");
+        }
+        // Without the switch (as in every release build).
+        assert_eq!(name(), "icloud-vault");
+        assert_eq!(previous_name(), "icloud-vault-previous");
+        assert_eq!(hostname_for(""), "icloud-vault");
+    }
 
     pub fn cfg() -> Config {
         Config {

@@ -240,7 +240,7 @@ impl Package {
     /// The built-in version's image: by digest when the build pinned one, else by tag.
     fn built_in_reference(&self) -> (String, String) {
         let reference = self.built_in_digest.clone().unwrap_or_else(|| self.built_in.clone());
-        (service::REPOSITORY.to_string(), reference)
+        (service::repository().to_string(), reference)
     }
 }
 

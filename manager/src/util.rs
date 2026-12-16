@@ -246,7 +246,12 @@ pub fn strip_ansi(s: &str) -> String {
 /// An environment variable that only debug builds read: the switches of the tests (stand-ins for QTS, GitHub and
 /// the file system). A release build always gets `None`.
 pub fn test_env(name: &str) -> Option<String> {
-    if cfg!(debug_assertions) { std::env::var(name).ok().filter(|v| !v.is_empty()) } else { None }
+    env_when(cfg!(debug_assertions), name)
+}
+
+/// A non-empty environment variable when `debug` holds (a debug build), else `None` whatever the environment says.
+fn env_when(debug: bool, name: &str) -> Option<String> {
+    if debug { std::env::var(name).ok().filter(|v| !v.is_empty()) } else { None }
 }
 
 /// A number from a debug-only switch (`test_env`), else `default`.
@@ -287,6 +292,15 @@ mod tests {
     fn strips_ansi() {
         assert_eq!(strip_ansi("\u{1b}[37mINFO\u{1b}[39m ready"), "INFO ready");
         assert_eq!(strip_ansi("\u{1b}]0;title\u{7}text"), "text");
+    }
+
+    #[test]
+    fn a_release_build_reads_no_switch() {
+        // PATH is set in every test run; a release build sees nothing of it through the switches' reader.
+        assert!(std::env::var("PATH").is_ok_and(|p| !p.is_empty()));
+        assert_eq!(env_when(false, "PATH"), None);
+        assert_eq!(env_when(true, "PATH"), std::env::var("PATH").ok());
+        assert_eq!(test_env("PATH").is_some(), cfg!(debug_assertions));
     }
 
     #[test]

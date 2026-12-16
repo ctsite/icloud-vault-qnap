@@ -3,7 +3,7 @@
 //! website asks for is a job of the page's API with `origin: "service"` and the service's id, so the page shows it
 //! while it runs (docs/api.md, "What the service asks for").
 
-use crate::config::{self, Mode, Network, PREVIOUS_NAME, World};
+use crate::config::{self, Mode, Network, World};
 use crate::docker::Docker;
 use crate::jobs::{self, JobFile, NewJob};
 use crate::semver::in_range;
@@ -40,7 +40,7 @@ pub fn authorized(d: &Docker, header: &str) -> Result<(), ProtoError> {
     };
     let containers = service::all_managed(d).map_err(|e| err_detail(503, "docker_unavailable", &e.detail()))?;
     for c in containers {
-        if !(c.name == config::NAME || c.name == PREVIOUS_NAME) {
+        if !(c.name == config::name() || c.name == config::previous_name()) {
             continue;
         }
         let Ok(Some(i)) = d.inspect(&c.id) else { continue };
@@ -128,7 +128,7 @@ pub fn order(store: &Store, d: &Docker, body: &Value) -> Result<(u16, Value), Pr
         }
         return Err(err_detail(409, "conflict", "a job with this id exists"));
     }
-    let Some(installed) = service::managed(d, config::NAME).map_err(|e| err_detail(503, "docker_unavailable", &e.detail()))? else {
+    let Some(installed) = service::managed(d, config::name()).map_err(|e| err_detail(503, "docker_unavailable", &e.detail()))? else {
         return Err(err_detail(409, "conflict", "there is no container"));
     };
     let dhcp = config::config_of(&installed).is_some_and(|c| c.network.dhcp());
@@ -225,7 +225,7 @@ pub fn ports_value(n: &Network) -> Value {
 
 /// `GET /network`.
 pub fn network(d: &Docker) -> Result<(u16, Value), ProtoError> {
-    let i = service::managed(d, config::NAME)
+    let i = service::managed(d, config::name())
         .map_err(|e| err_detail(503, "docker_unavailable", &e.detail()))?
         .ok_or_else(|| err_detail(409, "conflict", "there is no container"))?;
     let c = config::config_of(&i).ok_or_else(|| err_detail(500, "internal", "the container has no configuration"))?;
@@ -311,7 +311,7 @@ fn two_ports(body: &Value) -> Result<(i64, i64), ProtoError> {
 }
 
 fn current_network(d: &Docker) -> Result<(Value, Network), ProtoError> {
-    let i = service::managed(d, config::NAME)
+    let i = service::managed(d, config::name())
         .map_err(|e| err_detail(503, "docker_unavailable", &e.detail()))?
         .ok_or_else(|| err_detail(409, "conflict", "there is no container"))?;
     let c = config::config_of(&i).ok_or_else(|| err_detail(500, "internal", "the container has no configuration"))?;

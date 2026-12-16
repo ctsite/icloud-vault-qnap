@@ -10,7 +10,7 @@
 //! A container with its own address joins a `qnet` network; with DHCP, Docker's start returns once the router has
 //! given it an address (about 40 seconds), which is a step of its own.
 
-use crate::config::{self, Config, Make, NAME, Network, PREVIOUS_NAME, STOP_TIMEOUT};
+use crate::config::{self, Config, Make, Network, STOP_TIMEOUT};
 use crate::docker::{Docker, PullProgress};
 use crate::jobs::{self, About, Ctx, Failure, Step};
 use crate::msg::Msg;
@@ -440,7 +440,7 @@ fn install(ctx: &mut Ctx, d: &Docker) -> Fin {
         network: network.as_deref(),
         limits: None,
     });
-    let id = match d.create(NAME, &body) {
+    let id = match d.create(config::name(), &body) {
         Ok(id) => id,
         Err(e) => {
             let f = start_failure(&n, e.detail());
@@ -451,7 +451,7 @@ fn install(ctx: &mut Ctx, d: &Docker) -> Fin {
             return fail(ctx, f, false);
         }
     };
-    ctx.log(msg!("Created the container {name}", name = NAME));
+    ctx.log(msg!("Created the container {name}", name = config::name()));
     if n.own() && !n.mac.is_empty() {
         ctx.detail("create", Some(msg!("On {network}, MAC address {mac}", network = network_name(&n), mac = &n.mac)));
     }
@@ -566,22 +566,22 @@ fn set_aside(ctx: &mut Ctx, d: &Docker, saved: &mut Saved) -> Result<(), Failure
         d.stop(&saved.id, grace).map_err(|e| docker_failure(&e.detail()))?;
     }
     d.set_restart(&saved.id, "no").map_err(|e| docker_failure(&e.detail()))?;
-    if let Ok(Some(stale)) = d.find(PREVIOUS_NAME)
+    if let Ok(Some(stale)) = d.find(config::previous_name())
         && stale.id != saved.id
     {
         let _ = d.remove(&stale.id);
     }
     ctx.file.protocol.stopped_at = Some(util::now_rfc3339());
-    d.rename(&saved.id, PREVIOUS_NAME).map_err(|e| docker_failure(&e.detail()))?;
+    d.rename(&saved.id, config::previous_name()).map_err(|e| docker_failure(&e.detail()))?;
     saved.renamed = true;
-    ctx.log(msg!("Stopped the old container and kept it as {name}", name = PREVIOUS_NAME));
+    ctx.log(msg!("Stopped the old container and kept it as {name}", name = config::previous_name()));
     Ok(())
 }
 
 /// Puts the old container back: its name, its restart policy, running. Returns whether it passed its health check.
 fn put_back(ctx: &mut Ctx, d: &Docker, saved: &Saved, step: &str) -> Result<u64, Failure> {
     if saved.renamed
-        && let Err(e) = d.rename(&saved.id, NAME)
+        && let Err(e) = d.rename(&saved.id, config::name())
     {
         ctx.raw(&e.detail());
         return Err(docker_failure(&e.detail()));
@@ -660,7 +660,7 @@ fn replace(ctx: &mut Ctx, d: &Docker, old: Value, mut r: Replace) -> Fin {
         return failed(f);
     }
     if separate_stop {
-        ctx.detail("stop", Some(msg!("Kept as {name}", name = PREVIOUS_NAME)));
+        ctx.detail("stop", Some(msg!("Kept as {name}", name = config::previous_name())));
         ctx.step("stop", "done");
         ctx.step("create", "running");
     } else {
@@ -711,7 +711,7 @@ fn replace(ctx: &mut Ctx, d: &Docker, old: Value, mut r: Replace) -> Fin {
         limits: Some(&old["HostConfig"]),
     });
     let address = has_step(ctx, "address") && n.dhcp();
-    let id = match d.create(NAME, &body) {
+    let id = match d.create(config::name(), &body) {
         Ok(id) => id,
         Err(e) => {
             let f = start_failure(&n, e.detail());
@@ -725,7 +725,7 @@ fn replace(ctx: &mut Ctx, d: &Docker, old: Value, mut r: Replace) -> Fin {
     if r.kind == "upgrade" {
         ctx.log(msg!("Created the new container with the same settings ({version})", version = &r.to));
     } else {
-        ctx.log(msg!("Created the container {name}", name = NAME));
+        ctx.log(msg!("Created the container {name}", name = config::name()));
     }
     if r.kind == "ports" {
         ctx.detail("create", Some(msg!("Website {http}, HTTPS {https}", http = n.http_port, https = n.https_port)));
@@ -779,7 +779,7 @@ fn replace(ctx: &mut Ctx, d: &Docker, old: Value, mut r: Replace) -> Fin {
     // The old one goes, and after an upgrade the images of earlier versions.
     ctx.step("cleanup", "running");
     let _ = d.remove(&saved.id);
-    ctx.log(msg!("Removed the old container {name}", name = PREVIOUS_NAME));
+    ctx.log(msg!("Removed the old container {name}", name = config::previous_name()));
     if r.kind == "upgrade" {
         let running = d.inspect(&id).ok().flatten().and_then(|i| i["Image"].as_str().map(str::to_string)).unwrap_or_default();
         for version in service::remove_earlier_images(d, &running) {
@@ -831,12 +831,12 @@ fn roll_back(
     ctx.protocol_step("rollback");
     if let Some(id) = new_id {
         let _ = d.remove(id);
-    } else if let Ok(Some(stray)) = d.find(NAME)
+    } else if let Ok(Some(stray)) = d.find(config::name())
         && stray.id != saved.id
     {
         let _ = d.remove(&stray.id);
     }
-    ctx.log(msg!("Removed the new container and gave {name} its name back", name = PREVIOUS_NAME));
+    ctx.log(msg!("Removed the new container and gave {name} its name back", name = config::previous_name()));
     if let Some((name, schema)) = &backup {
         let data = sys::host(&r.config.folders.data);
         match dbfile::restore_if_changed(&data, name, *schema, &r.to) {
@@ -872,7 +872,7 @@ fn roll_back(
 
 fn apply(ctx: &mut Ctx, d: &Docker) -> Fin {
     let Ok(config) = serde_json::from_value::<Config>(ctx.file.params["config"].clone()) else { return failed(Failure::new("unknown")) };
-    let old = match managed(d, NAME) {
+    let old = match managed(d, config::name()) {
         Ok(Some(i)) => i,
         Ok(None) => return failed(Failure::new("unknown")),
         Err(e) => return failed(docker_failure(&e.detail())),
@@ -910,7 +910,7 @@ fn ports(ctx: &mut Ctx, d: &Docker) -> Fin {
 
     ctx.step("check", "running");
     ctx.protocol_step("check");
-    let old = match managed(d, NAME) {
+    let old = match managed(d, config::name()) {
         Ok(Some(i)) => i,
         Ok(None) => return failed(Failure::new("unknown")),
         Err(e) => return failed(docker_failure(&e.detail())),
@@ -1013,7 +1013,7 @@ fn upgrade(ctx: &mut Ctx, d: &Docker) -> Fin {
         ctx.set_status("running");
     }
 
-    let old = match managed(d, NAME) {
+    let old = match managed(d, config::name()) {
         Ok(Some(i)) => i,
         Ok(None) => return failed(Failure::new("unknown")),
         Err(e) => return failed(docker_failure(&e.detail())),
@@ -1040,7 +1040,7 @@ fn stays_up(d: &Docker, id: &str) -> Option<i64> {
 }
 
 fn simple(ctx: &mut Ctx, d: &Docker, kind: &str) -> Fin {
-    let i = match managed(d, NAME) {
+    let i = match managed(d, config::name()) {
         Ok(Some(i)) => i,
         Ok(None) => return failed(Failure::new("unknown")),
         Err(e) => return failed(docker_failure(&e.detail())),
@@ -1075,7 +1075,7 @@ fn simple(ctx: &mut Ctx, d: &Docker, kind: &str) -> Fin {
 }
 
 fn remove(ctx: &mut Ctx, d: &Docker) -> Fin {
-    let i = match managed(d, NAME) {
+    let i = match managed(d, config::name()) {
         Ok(Some(i)) => i,
         Ok(None) => return failed(Failure::new("unknown")),
         Err(e) => return failed(docker_failure(&e.detail())),
@@ -1097,7 +1097,7 @@ fn remove(ctx: &mut Ctx, d: &Docker) -> Fin {
         ctx.step("remove", "failed");
         return failed(docker_failure(&e.detail()));
     }
-    if let Ok(Some(prev)) = managed(d, PREVIOUS_NAME) {
+    if let Ok(Some(prev)) = managed(d, config::previous_name()) {
         let _ = d.remove(prev["Id"].as_str().unwrap_or(""));
     }
     if let Some(c) = config::config_of(&i) {
@@ -1106,7 +1106,7 @@ fn remove(ctx: &mut Ctx, d: &Docker) -> Fin {
     // The settings kept for the next install carry the domain name.
     ctx.store.remove("domain");
     service::forget_address(ctx.store);
-    ctx.log(msg!("Removed the container {name}; the folders were kept", name = NAME));
+    ctx.log(msg!("Removed the container {name}; the folders were kept", name = config::name()));
     ctx.step("remove", "done");
     ok(json!({ "keptFolders": true }))
 }

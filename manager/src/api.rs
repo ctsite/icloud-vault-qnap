@@ -1,6 +1,6 @@
 //! The page's API (`/IcloudVault/api/v1`, docs/api.md "Endpoints"): routing and the endpoints' work.
 
-use crate::config::{self, Config, NAME};
+use crate::config::{self, Config};
 use crate::docker::Docker;
 use crate::error::ApiError;
 use crate::jobs::{self, NewJob, PlanRef};
@@ -123,7 +123,7 @@ pub fn route(req: &Req, store: &Store, user: &str) -> Result<Reply, ApiError> {
         ("GET", ["updates"]) => ok(updates::view(store, &current_version(store, &d))),
         ("POST", ["updates", "check"]) => {
             updates::check(store);
-            if matches!(managed(&d, NAME), Ok(None)) {
+            if matches!(managed(&d, config::name()), Ok(None)) {
                 updates::size_install(store);
             }
             ok(updates::view(store, &current_version(store, &d)))
@@ -179,7 +179,7 @@ fn session(user: &str, d: &Docker) -> Value {
 
 /// The version the service runs, or without a container the one an install would pull now.
 fn current_version(store: &Store, d: &Docker) -> String {
-    match managed(d, NAME) {
+    match managed(d, config::name()) {
         Ok(None) => updates::install_image(store).version,
         found => found
             .ok()
@@ -198,7 +198,7 @@ fn install(req: &Req, store: &Store, d: &Docker) -> Result<Reply, ApiError> {
     let cfg = req.config()?;
     let shown = req.json()?["image"].as_str().map(str::to_string);
     d.version()?;
-    if d.find(NAME)?.is_some() {
+    if d.find(config::name())?.is_some() {
         return Err(ApiError::new(409, "conflict", msg!("The container already exists")));
     }
     let lock = jobs::lock_or_busy(store)?;
@@ -228,7 +228,7 @@ fn install(req: &Req, store: &Store, d: &Docker) -> Result<Reply, ApiError> {
 
 fn apply(req: &Req, store: &Store, d: &Docker) -> Result<Reply, ApiError> {
     let mut cfg = req.config()?;
-    let Some(i) = managed(d, NAME)? else { return Err(conflict_none()) };
+    let Some(i) = managed(d, config::name())? else { return Err(conflict_none()) };
     let lock = jobs::lock_or_busy(store)?;
     let current = config::config_of(&i);
     // The domain name is saved on its own (`PUT /service/domain`), never applied: the one in effect goes on.
@@ -249,7 +249,7 @@ fn apply(req: &Req, store: &Store, d: &Docker) -> Result<Reply, ApiError> {
 /// container made takes it as its host name.
 fn save_domain(req: &Req, store: &Store, d: &Docker) -> Result<Reply, ApiError> {
     let Some(text) = req.json()?["domain"].as_str().map(str::to_string) else { return Err(ApiError::bad_request()) };
-    if managed(d, NAME)?.is_none() {
+    if managed(d, config::name())?.is_none() {
         return Err(conflict_none());
     }
     let domain = net::normalize_domain(&text);
@@ -261,7 +261,7 @@ fn save_domain(req: &Req, store: &Store, d: &Docker) -> Result<Reply, ApiError> 
 }
 
 fn simple(store: &Store, d: &Docker, kind: &str) -> Result<Reply, ApiError> {
-    if managed(d, NAME)?.is_none() {
+    if managed(d, config::name())?.is_none() {
         return Err(conflict_none());
     }
     let lock = jobs::lock_or_busy(store)?;
@@ -276,7 +276,7 @@ fn upgrades(req: &Req, store: &Store, d: &Docker) -> Result<Reply, ApiError> {
     }
     let cache = updates::cached(store);
     let pkg = updates::package_download(&cache);
-    let installed = managed(d, NAME)?;
+    let installed = managed(d, config::name())?;
     let current = installed.as_ref().map(service::version_of);
     let dhcp = installed.as_ref().and_then(config::config_of).is_some_and(|c| c.network.dhcp());
     let svc = current.as_ref().and_then(|c| updates::service_available(&cache, c));

@@ -2,7 +2,7 @@
 //! opens it with; the NAS around it (the ports, the addresses and MAC addresses of the other containers, the networks)
 //! and the checks that ask about it.
 
-use crate::config::{self, Config, LABEL_MANAGED, Mode, NAME, PREVIOUS_NAME, World};
+use crate::config::{self, Config, LABEL_MANAGED, Mode, World};
 use crate::docker::{self, Docker, Listed};
 use crate::error::ApiError;
 use crate::msg::Msg;
@@ -20,7 +20,41 @@ use std::time::Duration;
 
 pub const REPOSITORY: &str = "ghcr.io/ctsite/icloud-vault";
 /// The image repositories an upgrade may install, by digest.
-pub const ALLOWED_REPOSITORIES: [&str; 2] = ["ghcr.io/ctsite/icloud-vault", "docker.io/ctsite/icloud-vault"];
+pub const ALLOWED_REPOSITORIES: [&str; 2] = [REPOSITORY, "docker.io/ctsite/icloud-vault"];
+
+/// The project's image repositories here: [`ALLOWED_REPOSITORIES`], or in a debug build only the loopback registry's
+/// repository `ICVQ_IMAGE_REPOSITORY` names (`127.0.0.1:<port>/<path>` or `localhost:<port>/<path>`), so that the
+/// tests pull, run and remove their own images and never the project's. A release build always has the two.
+pub fn repositories() -> &'static [String] {
+    static REPOSITORIES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    REPOSITORIES.get_or_init(|| repositories_for(util::test_env("ICVQ_IMAGE_REPOSITORY")))
+}
+
+/// The repository a version is pulled from when it has no `Image:` line to go by (the built-in version).
+pub fn repository() -> &'static str {
+    &repositories()[0]
+}
+
+/// The repositories from the switch's value: the loopback registry's alone when it names one, else the project's.
+fn repositories_for(switch: Option<String>) -> Vec<String> {
+    match switch.filter(|r| loopback_repository(r)) {
+        Some(r) => vec![r],
+        None => ALLOWED_REPOSITORIES.iter().map(|r| r.to_string()).collect(),
+    }
+}
+
+/// A repository of a registry on loopback: `127.0.0.1:<port>/<path>` or `localhost:<port>/<path>`, the path in lower
+/// case, digits and `/._-`.
+fn loopback_repository(repo: &str) -> bool {
+    let Some((host, path)) = repo.split_once('/') else { return false };
+    let Some((name, port)) = host.rsplit_once(':') else { return false };
+    matches!(name, "127.0.0.1" | "localhost")
+        && port.parse::<u16>().is_ok_and(|p| p > 0)
+        && !path.is_empty()
+        && !path.starts_with('/')
+        && !path.ends_with('/')
+        && path.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"/._-".contains(&b))
+}
 
 /// The version of the service this package installs, unless a build says otherwise (`ICVQ_DEFAULT_IMAGE`).
 pub const DEFAULT_IMAGE: &str = match option_env!("ICVQ_DEFAULT_IMAGE") {
@@ -42,8 +76,8 @@ pub const SUPPORTED_IMAGES: &str = match option_env!("ICVQ_SUPPORTED_IMAGES") {
 /// one, else by tag.
 pub fn default_reference() -> (String, String) {
     match DEFAULT_DIGEST {
-        Some(d) => (REPOSITORY.to_string(), d.to_string()),
-        None => (REPOSITORY.to_string(), DEFAULT_IMAGE.to_string()),
+        Some(d) => (repository().to_string(), d.to_string()),
+        None => (repository().to_string(), DEFAULT_IMAGE.to_string()),
     }
 }
 
@@ -65,7 +99,10 @@ pub fn install_reference(image: &str) -> Option<(String, String)> {
 pub fn allowed_image(image: &str) -> Option<(String, String)> {
     let (repo, digest) = image.split_once('@')?;
     let hex = digest.strip_prefix("sha256:")?;
-    if !ALLOWED_REPOSITORIES.contains(&repo) || hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
+    if !repositories().iter().any(|r| r == repo)
+        || hex.len() != 64
+        || !hex.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
         return None;
     }
     Some((repo.to_string(), digest.to_string()))
@@ -78,7 +115,7 @@ fn project_name(name: &str) -> bool {
         Some((repo, _)) => repo,
         None => name.rsplit_once(':').map_or(name, |(repo, _)| repo),
     };
-    ALLOWED_REPOSITORIES.iter().any(|r| *r == repo || r.strip_prefix("docker.io/") == Some(repo))
+    repositories().iter().any(|r| r == repo || r.strip_prefix("docker.io/") == Some(repo))
 }
 
 /// An image's names, as `GET /images/json` lists them: its tags, then its digests.
@@ -243,9 +280,9 @@ pub fn data_refusal(store: &Store, folder: &str, pick: &InstallImage) -> Option<
 /// put back under its name, as the rollback would have done. Only while no job runs.
 pub fn recover(store: &Store, d: &Docker) {
     let Ok(Some(_lock)) = jobs::try_lock(store, Duration::ZERO) else { return };
-    let (Ok(None), Ok(Some(prev))) = (managed(d, NAME), managed(d, PREVIOUS_NAME)) else { return };
+    let (Ok(None), Ok(Some(prev))) = (managed(d, config::name()), managed(d, config::previous_name())) else { return };
     let id = prev["Id"].as_str().unwrap_or("").to_string();
-    if d.rename(&id, NAME).is_ok() {
+    if d.rename(&id, config::name()).is_ok() {
         let _ = d.set_restart(&id, "unless-stopped");
         let _ = d.start(&id);
     }
@@ -258,7 +295,7 @@ pub fn view(store: &Store, d: &Docker) -> Result<Value, ApiError> {
         recover(store, d);
     }
     let job = jobs::active(store).map(|j| json!(j));
-    if let Some(i) = managed(d, NAME)? {
+    if let Some(i) = managed(d, config::name())? {
         let config = config::config_of(&i).map(|c| with_domain(store, c));
         let code = config.as_ref().and_then(|c| dbfile::setup_code(&sys::host(&c.folders.data)));
         let address = config.as_ref().map(|c| address_view(store, &i, c));
@@ -379,7 +416,7 @@ pub fn forget_address(store: &Store) {
 /// `GET /service/stats`.
 pub fn stats(d: &Docker) -> Result<Value, ApiError> {
     let none = json!({ "cpuPercent": null, "memoryBytes": null, "memoryLimitBytes": null });
-    let Some(i) = managed(d, NAME)? else { return Ok(none) };
+    let Some(i) = managed(d, config::name())? else { return Ok(none) };
     if i["State"]["Running"].as_bool() != Some(true) {
         return Ok(none);
     }
@@ -421,7 +458,7 @@ fn level_of(text: &str) -> Option<&'static str> {
 
 /// `GET /service/logs?tail=&level=`.
 pub fn logs(d: &Docker, tail: usize, errors_only: bool) -> Result<Value, ApiError> {
-    let Some(i) = managed(d, NAME)? else { return Err(ApiError::new(409, "conflict", msg!("There is no container yet"))) };
+    let Some(i) = managed(d, config::name())? else { return Err(ApiError::new(409, "conflict", msg!("There is no container yet"))) };
     let id = i["Id"].as_str().unwrap_or("");
     // With a level, the lines are chosen from more of the log.
     let want = if errors_only { 5000 } else { tail + 1 };
@@ -441,7 +478,7 @@ pub fn logs(d: &Docker, tail: usize, errors_only: bool) -> Result<Value, ApiErro
 /// `GET /service/logs/download`: every line Docker keeps, as `<time> <text>`, at most 20 MB (the newest), and the
 /// file name.
 pub fn log_file(d: &Docker) -> Result<(String, Vec<u8>), ApiError> {
-    let Some(i) = managed(d, NAME)? else { return Err(ApiError::new(409, "conflict", msg!("There is no container yet"))) };
+    let Some(i) = managed(d, config::name())? else { return Err(ApiError::new(409, "conflict", msg!("There is no container yet"))) };
     let bytes = d.logs(i["Id"].as_str().unwrap_or(""), None, 64 << 20)?;
     let mut out = String::new();
     for l in String::from_utf8_lossy(&bytes).lines() {
@@ -580,7 +617,7 @@ pub fn check_domain(d: &Docker, b: &Value) -> Result<Value, ApiError> {
     if let Some(m) = problem {
         return Ok(net::domain_refused(m));
     }
-    let installed = managed(d, NAME)?;
+    let installed = managed(d, config::name())?;
     let current = installed.as_ref().and_then(config::config_of);
     let mode = match b["mode"].as_str() {
         Some("nas") => Mode::Nas,
@@ -699,6 +736,55 @@ impl World for Live<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tests_registry_replaces_the_projects_repositories() {
+        let project = ["ghcr.io/ctsite/icloud-vault", "docker.io/ctsite/icloud-vault"];
+        assert_eq!(repositories_for(None), project);
+        assert_eq!(repositories_for(Some("127.0.0.1:5000/acme/vault".into())), ["127.0.0.1:5000/acme/vault"]);
+        assert_eq!(repositories_for(Some("localhost:5001/vault".into())), ["localhost:5001/vault"]);
+        // Anything that is not a registry on loopback leaves the project's repositories as they are.
+        for r in [
+            "ghcr.io/someone/vault",
+            "10.0.0.2:5000/vault",
+            "127.0.0.1/vault",
+            "127.0.0.1:0/vault",
+            "127.0.0.1:70000/vault",
+            "127.0.0.1:5000/",
+            "127.0.0.1:5000//vault",
+            "127.0.0.1:5000/Vault",
+            "127.0.0.1:5000/vault:1.0.0",
+            "127.0.0.1:5000/vault@sha256:00",
+            "",
+        ] {
+            assert_eq!(repositories_for(Some(r.into())), project, "{r}");
+        }
+    }
+
+    #[test]
+    fn without_the_switch_the_projects_repositories_are_in_use() {
+        assert_eq!(repositories(), ALLOWED_REPOSITORIES);
+        assert_eq!(repository(), REPOSITORY);
+        let d = format!("sha256:{}", "a".repeat(64));
+        assert!(allowed_image(&format!("ghcr.io/ctsite/icloud-vault@{d}")).is_some());
+        assert!(allowed_image(&format!("127.0.0.1:5000/acme/vault@{d}")).is_none());
+        assert!(project_name("ctsite/icloud-vault:0.1.1") && !project_name("127.0.0.1:5000/acme/vault:0.1.1"));
+    }
+
+    /// Run with `cargo test --release`: a release build keeps the project's repositories and the container's name
+    /// whatever the switches say.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn a_release_build_ignores_the_tests_switches() {
+        // SAFETY: only Rust code in this process reads the environment, through std's lock.
+        unsafe {
+            std::env::set_var("ICVQ_IMAGE_REPOSITORY", "127.0.0.1:5000/acme/vault");
+            std::env::set_var("ICVQ_CONTAINER_NAME", "vault-under-test");
+        }
+        assert_eq!(repositories(), ALLOWED_REPOSITORIES);
+        assert_eq!(config::name(), "icloud-vault");
+        assert_eq!(config::previous_name(), "icloud-vault-previous");
+    }
 
     #[test]
     fn statuses() {
