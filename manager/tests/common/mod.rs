@@ -47,7 +47,7 @@ impl Request {
     }
 }
 
-fn decode(s: &str) -> String {
+pub fn decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -225,8 +225,21 @@ impl Ctr {
     }
 }
 
+/// A request the manager sent to Docker: the method, the path without the API version, the query, the name the
+/// container it names had then (by id or name; `None` when it names none or one that is not there) and the body.
+#[derive(Clone, Debug)]
+pub struct Call {
+    pub method: String,
+    pub path: String,
+    pub query: String,
+    pub container: Option<String>,
+    pub body: Value,
+}
+
 #[derive(Default)]
 struct DockerState {
+    /// Every request, in order.
+    calls: Vec<Call>,
     ctrs: Vec<Ctr>,
     /// Images the registry has (by reference).
     registry: HashMap<String, Image>,
@@ -446,6 +459,11 @@ fn docker_answer(st: &Mutex<DockerState>, req: &Request) -> Response {
     let mut s = st.lock().unwrap();
     let path = req.path.strip_prefix("/v1.44").unwrap_or(&req.path).to_string();
     let p: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let container = match p.as_slice() {
+        ["containers", id, ..] if !matches!(*id, "json" | "create") => s.find(id).map(|i| s.ctrs[i].name.clone()),
+        _ => None,
+    };
+    s.calls.push(Call { method: req.method.clone(), path: path.clone(), query: req.query.clone(), container, body: req.json() });
     let not_found = |what: &str| Response::json(404, json!({ "message": format!("No such container: {what}") }));
     match (req.method.as_str(), p.as_slice()) {
         ("GET", ["version"]) => Response::json(200, json!({ "Version": "27.1.2-fake", "ApiVersion": "1.46" })),
@@ -786,6 +804,10 @@ impl FakeDocker {
         let mut s = self.state.lock().unwrap();
         let i = s.find(name).unwrap();
         s.ctrs[i].address = to.into();
+    }
+    /// Every request the manager sent, in order.
+    pub fn calls(&self) -> Vec<Call> {
+        self.state.lock().unwrap().calls.clone()
     }
     pub fn creates(&self) -> Vec<Value> {
         self.state.lock().unwrap().creates.clone()
