@@ -1,6 +1,7 @@
 //! The tests' own container and registry (debug builds only): with `ICVQ_CONTAINER_NAME` and `ICVQ_IMAGE_REPOSITORY`
 //! the manager makes, changes and removes only that container, its `-previous`, and images of that loopback
-//! registry, on a daemon that also has the package's own container and the project's images.
+//! registry, on a daemon that also has the package's own container and the project's images; with
+//! `ICVQ_PUBLISH_ADDRESS` every container it makes publishes its ports on that loopback address only.
 
 mod common;
 
@@ -11,11 +12,13 @@ use std::time::Duration;
 const NAME: &str = "vault-under-test";
 const PREVIOUS: &str = "vault-under-test-previous";
 const REG: &str = "127.0.0.1:5000/acme/vault";
+const LOOPBACK: &str = "127.0.0.1";
 
 fn isolated_env() -> Env {
     let env = Env::new();
     env.set_var("ICVQ_CONTAINER_NAME", NAME);
     env.set_var("ICVQ_IMAGE_REPOSITORY", REG);
+    env.set_var("ICVQ_PUBLISH_ADDRESS", LOOPBACK);
     // The version built into the package, from the tests' registry.
     env.docker.offer(&format!("{REG}:0.1.1"), Image { setup_code: true, ..Image::good("0.1.1").schema(4) });
     env
@@ -57,6 +60,15 @@ fn service_state(env: &Env, token: &str, id: &str, state: &str) -> Value {
         std::thread::sleep(Duration::from_millis(100));
     }
     panic!("{id} never reached {state}");
+}
+
+/// The addresses a container's ports are published on, one per mapping ("" for every address of the NAS).
+fn publish_addresses(body: &Value) -> Vec<String> {
+    let Some(m) = body["HostConfig"]["PortBindings"].as_object() else { return Vec::new() };
+    m.values()
+        .flat_map(|v| v.as_array().cloned().unwrap_or_default())
+        .map(|b| b["HostIp"].as_str().unwrap_or_default().to_string())
+        .collect()
 }
 
 /// Why a request that changes something on the daemon is not one the tests' switches allow, or `None` when it is.
@@ -149,6 +161,29 @@ fn the_tests_switches_keep_the_manager_to_its_own_container_and_registry() {
     service_state(&env, &token, "u3", "succeeded");
     env.wait_job("u3");
 
+    // Settings from the page, then ports from the website: new containers, the ports still on the loopback address.
+    let mut cfg = env.config();
+    cfg["network"]["nasHttpPort"] = json!(8500);
+    let (status, v) = env.page("PUT", "/service/config", Some(json!({ "config": cfg })));
+    assert_eq!(status, 202, "{v}");
+    assert_eq!(env.wait_job(v["data"]["jobId"].as_str().unwrap())["status"], "succeeded");
+    let token = self::token(&env);
+    let (status, v) = env.service(
+        &token,
+        "POST",
+        "/network/ports",
+        Some(json!({ "id": "p1", "httpPort": 8501, "httpsPort": 8485, "healthTimeoutSeconds": 120, "stopTimeoutSeconds": 90 })),
+    );
+    assert_eq!((status, v["state"].as_str()), (202, Some("ready")), "{v}");
+    env.service(&token, "POST", "/network/ports/p1/proceed", Some(json!({})));
+    assert_eq!(env.wait_job("p1")["status"], "succeeded");
+    let (_, v) = env.page("GET", "/service", None);
+    assert_eq!(
+        (v["data"]["config"]["network"]["nasHttpPort"].as_u64(), v["data"]["config"]["network"]["httpPort"].as_u64()),
+        (Some(8500), Some(8501)),
+        "{v}"
+    );
+
     // Stop, start, restart and remove.
     for action in ["stop", "start", "restart"] {
         let (status, v) = env.page("POST", &format!("/service/{action}"), None);
@@ -179,6 +214,16 @@ fn the_tests_switches_keep_the_manager_to_its_own_container_and_registry() {
     assert!(calls.iter().any(|c| c.method == "DELETE" && c.path.starts_with("/containers/")), "a container was removed");
     let wrong: Vec<String> = calls.iter().filter_map(foreign).collect();
     assert!(wrong.is_empty(), "requests outside the tests' names: {wrong:#?}");
+
+    // Every container made (install, upgrade, the one switched back from, the service's upgrade, settings, ports)
+    // published every port on the loopback address only.
+    let creates = env.docker.creates();
+    assert!(creates.len() >= 6, "{} containers made", creates.len());
+    for body in &creates {
+        let addresses = publish_addresses(body);
+        assert_eq!(addresses.len(), 2, "{body}");
+        assert!(addresses.iter().all(|a| a == LOOPBACK), "{addresses:?} in {}", body["HostConfig"]["PortBindings"]);
+    }
 }
 
 #[test]
@@ -188,4 +233,15 @@ fn without_the_switches_the_name_and_registry_are_the_packages() {
     let (_, v) = env.page("GET", "/service", None);
     assert_eq!(v["data"]["container"]["name"], "icloud-vault");
     assert_eq!(env.docker.pulls(), [format!("{REPO}:0.1.1")]);
+    let creates = env.docker.creates();
+    assert_eq!(creates.len(), 1);
+    assert_eq!(publish_addresses(&creates[0]), ["", ""], "every address of the NAS");
+}
+
+#[test]
+fn a_publish_address_that_is_not_loopback_is_no_switch() {
+    let env = Env::new();
+    env.set_var("ICVQ_PUBLISH_ADDRESS", "0.0.0.0");
+    env.install();
+    assert_eq!(publish_addresses(&env.docker.creates()[0]), ["", ""], "as without it");
 }
